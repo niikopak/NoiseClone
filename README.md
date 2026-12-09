@@ -1,6 +1,7 @@
 # Chaser / Clone Mod for Super Mario 64 (sm64coopdx)
 
 A configurable challenge mod for **Super Mario 64** (`sm64coopdx`) that spawns a relentless Clone mimicking your every move and chasing you across every level.
+Made with AI!
 
 ---
 
