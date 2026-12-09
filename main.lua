@@ -1,14 +1,18 @@
--- name: Noise Clone (Final + Separate Nerfs, Presets & Apply Menu)
--- description: Точная высота моделей, раздельные нёрфы, пресеты кнопками с реальным сдвигом ползунков и кнопкой «Применить».
+-- name: Noise Clone (Final + Persistent Save, Ground Pound Buff/Risk, Kick Bridge Path & Presets)
+-- description: Точная высота моделей, автосохранение настроек в файл, бафф/риск на удар задом (Ground Pound), плавное продолжение пути из точки отталкивания и пресеты.
 
 -- Укажите здесь точные имена файлов из папки sound/ (поддерживаются .mp3 и .ogg)
 local PLAYLIST_FILES = {
     "chase1.mp3"
 }
 
--- 1. Активные настройки (вступают в силу после нажатия «>>> APPLY SETTINGS <<<»)
+-- 1. Активные настройки (вступают в силу после нажатия «>>> APPLY SETTINGS <<<» и сохраняются в файл)
 local cfg = {
     cloneEnabled = true,           -- Включить / выключить самого клона
+    canKickClone = true,           -- Разрешить пинать и оглушать клона
+    groundPoundBuff = true,        -- Бафф на удар задом (Ground Pound): растущий шанс промаха/неуязвимости клона, но выше отброс и оглушение
+    kickStunFrames = 55,           -- Длительность оглушения клона после пинка в кадрах (30 = 1 сек)
+    kickRagePenaltyFrames = 150,   -- На сколько кадров сокращается таймер до Rage Mode при пинке (150 = 5 сек)
     rageAllowed = true,            -- Разрешить режим агрессии (Rage Mode)
     perpetualRage = false,         -- Вечный режим агрессии (Rage Mode с первой секунды)
     ragePauses = true,             -- Короткие остановки в режиме агрессии
@@ -29,17 +33,95 @@ local cfg = {
     waterSlowdown = 0.25           -- Сила замедления в воде (-25%)
 }
 
--- 2. Черновик настроек в меню (меняется кнопками пресетов или вручную, применяется кнопкой Apply)
+local selectedPresetName = "Normal"
+
+-- =========================================================================
+-- Сохранение и загрузка настроек через встроенное хранилище mod_storage (sm64coopdx)
+-- =========================================================================
+local function save_settings_to_storage()
+    if mod_storage_save == nil then return end
+
+    for k, v in pairs(cfg) do
+        if type(v) == "boolean" then
+            if mod_storage_save_bool ~= nil then
+                mod_storage_save_bool(k, v)
+            else
+                mod_storage_save(k, v and "1" or "0")
+            end
+        elseif type(v) == "number" then
+            if mod_storage_save_number ~= nil then
+                mod_storage_save_number(k, v)
+            else
+                mod_storage_save(k, tostring(v))
+            end
+        end
+    end
+
+    mod_storage_save("selectedPresetName", tostring(selectedPresetName))
+end
+
+local function load_settings_from_storage()
+    if mod_storage_load == nil then return end
+
+    local hasSaved = mod_storage_load("selectedPresetName")
+    if hasSaved == nil or hasSaved == "" then
+        return
+    end
+
+    selectedPresetName = hasSaved
+
+    for k, defaultVal in pairs(cfg) do
+        if type(defaultVal) == "boolean" then
+            if mod_storage_load_bool ~= nil then
+                local raw = mod_storage_load(k)
+                if raw ~= nil and raw ~= "" then
+                    cfg[k] = mod_storage_load_bool(k)
+                end
+            else
+                local raw = mod_storage_load(k)
+                if raw == "true" or raw == "1" then
+                    cfg[k] = true
+                elseif raw == "false" or raw == "0" then
+                    cfg[k] = false
+                end
+            end
+        elseif type(defaultVal) == "number" then
+            local raw = mod_storage_load(k)
+            if raw ~= nil and raw ~= "" then
+                local num = tonumber(raw)
+                if num ~= nil then
+                    cfg[k] = num
+                end
+            end
+        end
+    end
+end
+
+-- Загружаем сохранённые настройки сразу при запуске мода (до построения меню, чтобы ползунки сразу встали на свои места!)
+load_settings_from_storage()
+
+-- 2. Черновик настроек в меню (инициализируется уже из загруженного cfg)
 local draft = {}
 for k, v in pairs(cfg) do
     draft[k] = v
 end
 
-local selectedPresetName = "Normal"
-
 local SOUND_RADIUS = 650           -- Дистанция звука электричества
 local RAGE_MIN_HISTORY = 24        -- Минимальный буфер истории в Rage Mode, чтобы бот не прилипал впритык (0.8 сек)
 local FIRE_PARTICLES_PER_FRAME = 5 -- Количество частиц огня за кадр
+local KICK_RADIUS = 135            -- Радиус срабатывания пинка/удара по клону
+
+-- Атаки Марио, которыми можно пнуть или сбить клона
+local KICK_ACTIONS = {
+    [ACT_PUNCHING] = true,
+    [ACT_MOVE_PUNCHING] = true,
+    [ACT_JUMP_KICK] = true,
+    [ACT_DIVE] = true,
+    [ACT_SLIDE_KICK] = true,
+    [ACT_SLIDE_KICK_SLIDE] = true,
+    [ACT_GROUND_POUND] = true,
+    [ACT_GROUND_POUND_LAND] = true
+}
 
 -- Список стандартных моделей из SM64 Coop DX, у которых корень скелета находится в поясе (требуют смещение по Y)
 local VANILLA_MODELS = {
@@ -71,7 +153,7 @@ local cloneAppearanceApplied = false
 local spawnWaitTimer = cfg.delayFrames
 local shockedByClone = false
 local isChasing = false
-local isRage = false
+local isRage = (cfg.rageAllowed and cfg.perpetualRage)
 local chaseTimer = 0
 local speedAccum = 0
 local slowAccum = 0
@@ -79,6 +161,15 @@ local baseSlowAccum = 0
 local ragePauseTimer = 0
 local rageNextPauseCooldown = 120
 local wasInSafeSpot = false
+
+-- Переменные состояния пинка / оглушения клона и баффа Ground Pound
+local kickStunTimer = 0
+local kickVelX = 0
+local kickVelY = 0
+local kickVelZ = 0
+local wasStunned = false
+local groundPoundMissChance = 0.15 -- Базовый шанс 15% не нанести урон клону при Ground Pound (растёт с каждым использованием)
+local gpAttemptedThisAction = false -- Защита от многократной проверки за один прыжок
 
 -- Индексы элементов меню в sm64coopdx (присваиваются по порядку создания: 0, 1, 2, ...)
 local nextMenuIndex = 0
@@ -95,6 +186,8 @@ end
 local function sync_menu_ui()
     if mod_menu_set_slider_value ~= nil then
         if menuIdx.musicVolume ~= nil then mod_menu_set_slider_value(menuIdx.musicVolume, math.floor(draft.musicVolume * 100 + 0.5)) end
+        if menuIdx.kickStunFrames ~= nil then mod_menu_set_slider_value(menuIdx.kickStunFrames, draft.kickStunFrames) end
+        if menuIdx.kickRagePenaltyFrames ~= nil then mod_menu_set_slider_value(menuIdx.kickRagePenaltyFrames, math.floor(draft.kickRagePenaltyFrames / 30 + 0.5)) end
         if menuIdx.delayFrames ~= nil then mod_menu_set_slider_value(menuIdx.delayFrames, draft.delayFrames) end
         if menuIdx.killRadius ~= nil then mod_menu_set_slider_value(menuIdx.killRadius, draft.killRadius) end
         if menuIdx.baseSlowdown ~= nil then mod_menu_set_slider_value(menuIdx.baseSlowdown, math.floor(draft.baseSlowdown * 100 + 0.5)) end
@@ -106,6 +199,8 @@ local function sync_menu_ui()
 
     if mod_menu_set_checkbox_value ~= nil then
         if menuIdx.cloneEnabled ~= nil then mod_menu_set_checkbox_value(menuIdx.cloneEnabled, draft.cloneEnabled) end
+        if menuIdx.canKickClone ~= nil then mod_menu_set_checkbox_value(menuIdx.canKickClone, draft.canKickClone) end
+        if menuIdx.groundPoundBuff ~= nil then mod_menu_set_checkbox_value(menuIdx.groundPoundBuff, draft.groundPoundBuff) end
         if menuIdx.rageAllowed ~= nil then mod_menu_set_checkbox_value(menuIdx.rageAllowed, draft.rageAllowed) end
         if menuIdx.perpetualRage ~= nil then mod_menu_set_checkbox_value(menuIdx.perpetualRage, draft.perpetualRage) end
         if menuIdx.ragePauses ~= nil then mod_menu_set_checkbox_value(menuIdx.ragePauses, draft.ragePauses) end
@@ -123,6 +218,10 @@ local function load_preset_into_draft(presetKey, label)
 
     if presetKey == "easy" then
         draft.cloneEnabled = true
+        draft.canKickClone = true
+        draft.groundPoundBuff = true
+        draft.kickStunFrames = 75        -- 2.5 секунды оглушения
+        draft.kickRagePenaltyFrames = 90 -- +3 сек к ярости (если Rage Mode включён вручную)
         draft.rageAllowed = false
         draft.perpetualRage = false
         draft.ragePauses = true
@@ -141,6 +240,10 @@ local function load_preset_into_draft(presetKey, label)
         draft.waterSlowdown = 0.35       -- -35% в воде
     elseif presetKey == "normal" then
         draft.cloneEnabled = true
+        draft.canKickClone = true
+        draft.groundPoundBuff = true
+        draft.kickStunFrames = 55        -- ~1.8 секунды оглушения
+        draft.kickRagePenaltyFrames = 150 -- Сокращает таймер до ярости на 5 секунд при ударе
         draft.rageAllowed = true
         draft.perpetualRage = false
         draft.ragePauses = true
@@ -159,6 +262,10 @@ local function load_preset_into_draft(presetKey, label)
         draft.waterSlowdown = 0.25
     elseif presetKey == "hard" then
         draft.cloneEnabled = true
+        draft.canKickClone = true
+        draft.groundPoundBuff = true
+        draft.kickStunFrames = 40        -- 1.33 секунды оглушения
+        draft.kickRagePenaltyFrames = 210 -- Сокращает таймер до ярости на 7 секунд при ударе
         draft.rageAllowed = true
         draft.perpetualRage = false
         draft.ragePauses = true
@@ -177,6 +284,10 @@ local function load_preset_into_draft(presetKey, label)
         draft.waterSlowdown = 0.10
     elseif presetKey == "impossible" then
         draft.cloneEnabled = true
+        draft.canKickClone = false       -- На Impossible пинать клона нельзя
+        draft.groundPoundBuff = false
+        draft.kickStunFrames = 30
+        draft.kickRagePenaltyFrames = 300
         draft.rageAllowed = true
         draft.perpetualRage = true
         draft.ragePauses = false
@@ -578,6 +689,37 @@ local function spawn_white_fire_aura(x, y, z)
     end
 end
 
+-- Построение плавного маршрута-мостика от точки anchor до текущей позиции игрока (как в нёрфе с пушкой и деревом)
+local function build_bridge_to_player(anchor, m, gfx, animInfo, yOffset, playerOnGround, playerInWater)
+    local dx = m.pos.x - anchor.x
+    local dy = m.pos.y - anchor.y
+    local dz = m.pos.z - anchor.z
+    local gapDist = math.sqrt(dx * dx + dy * dy + dz * dz)
+    local bridgeSteps = math.max(cfg.delayFrames, math.floor(gapDist / 22.0))
+
+    for s = 1, bridgeSteps do
+        local t = s / bridgeSteps
+        table.insert(history, {
+            x = anchor.x + dx * t,
+            y = anchor.y + dy * t,
+            z = anchor.z + dz * t,
+            yOffset = yOffset,
+            onGround = playerOnGround,
+            inWater = playerInWater,
+            isSleeping = false,
+            yaw = m.faceAngle.y,
+            pitch = 0,
+            roll = 0,
+            curAnim = animInfo.curAnim,
+            animFrame = animInfo.animFrame,
+            animAccel = animInfo.animAccel,
+            scaleX = gfx.scale.x,
+            scaleY = gfx.scale.y,
+            scaleZ = gfx.scale.z
+        })
+    end
+end
+
 local function reset_clone()
     restore_player_appearance()
     history = {}
@@ -592,13 +734,20 @@ local function reset_clone()
     ragePauseTimer = 0
     rageNextPauseCooldown = 120
     wasInSafeSpot = false
+    kickStunTimer = 0
+    kickVelX = 0
+    kickVelY = 0
+    kickVelZ = 0
+    wasStunned = false
+    groundPoundMissChance = 0.15 -- Сбрасываем накопленный шанс промаха при респавне клона
+    gpAttemptedThisAction = false
     if cloneObj ~= nil then
         obj_mark_for_deletion(cloneObj)
         cloneObj = nil
     end
 end
 
--- Применение всех настроек из черновика меню в активную конфигурацию
+-- Применение всех настроек из черновика меню в активную конфигурацию и сохранение в файл
 local function apply_draft_settings()
     for k, v in pairs(draft) do
         cfg[k] = v
@@ -628,14 +777,19 @@ local function apply_draft_settings()
         spawnWaitTimer = cfg.delayFrames
     end
 
+    if kickStunTimer > cfg.kickStunFrames then
+        kickStunTimer = cfg.kickStunFrames
+    end
+
     if not cfg.cloneEnabled then
         reset_clone()
     end
 
+    save_settings_to_storage()
     sync_menu_ui()
 
     if djui_popup_create ~= nil then
-        djui_popup_create("Noise Clone: Settings Applied (" .. selectedPresetName .. ")", 2)
+        djui_popup_create("Noise Clone: Settings Saved & Applied (" .. selectedPresetName .. ")", 2)
     end
 end
 
@@ -691,6 +845,110 @@ local function is_player_standing(m)
     return onGround and speedXZ < 1.0 and math.abs(m.vel.y) < 1.0 and m.forwardVel < 1.0
 end
 
+-- Проверка: пнул ли игрок клона
+-- Возвращает: "hit" (попал), "gp_miss" (бафф Ground Pound сработал в сторону промаха), "none" (не бил)
+local function try_kick_clone(m, past, gfx)
+    local isGroundPound = (m.action == ACT_GROUND_POUND or m.action == ACT_GROUND_POUND_LAND)
+    if not isGroundPound then
+        gpAttemptedThisAction = false
+    end
+
+    if not cfg.canKickClone or kickStunTimer > 0 or past == nil or cloneObj == nil then
+        return "none"
+    end
+
+    if KICK_ACTIONS[m.action] then
+        local dx = past.x - m.pos.x
+        local dy = past.y - m.pos.y
+        local dz = past.z - m.pos.z
+        local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+
+        -- У Ground Pound увеличенный радиус ударной волны при включённом баффе
+        local effectiveRadius = (isGroundPound and cfg.groundPoundBuff) and (KICK_RADIUS + 40) or KICK_RADIUS
+
+        if dist < effectiveRadius then
+            -- Логика баффа/риска при ударе с воздуха вниз задом (Ground Pound)
+            if isGroundPound and cfg.groundPoundBuff then
+                if not gpAttemptedThisAction then
+                    gpAttemptedThisAction = true
+                    local roll = math.random()
+                    local currentMissChance = groundPoundMissChance
+
+                    -- С каждым ударом задом шанс не нанести урон клону растёт (+15%, вплоть до 90%)
+                    groundPoundMissChance = math.min(0.90, groundPoundMissChance + 0.15)
+
+                    if roll < currentMissChance then
+                        play_sound(SOUND_ACTION_SPIN, cloneObj.header.gfx.cameraToObject)
+                        if djui_popup_create ~= nil then
+                            djui_popup_create(string.format("Ground Pound: No Damage! (Next Miss Chance: %d%%)", math.floor(groundPoundMissChance * 100)), 1)
+                        end
+                        return "gp_miss"
+                    else
+                        if djui_popup_create ~= nil then
+                            djui_popup_create(string.format("Ground Pound: CRITICAL STUN! (Next Miss Chance: %d%%)", math.floor(groundPoundMissChance * 100)), 1)
+                        end
+                    end
+                else
+                    return "gp_miss"
+                end
+            end
+
+            -- Бафф при успешном Ground Pound: +45% к длительности оглушения и сильнее отброс
+            local stunMult = (isGroundPound and cfg.groundPoundBuff) and 1.45 or 1.0
+            local knockSpeed = (isGroundPound and cfg.groundPoundBuff) and 68.0 or 48.0
+
+            kickStunTimer = math.floor(cfg.kickStunFrames * stunMult)
+            kickVelX = sins(m.faceAngle.y) * knockSpeed
+            kickVelZ = coss(m.faceAngle.y) * knockSpeed
+            kickVelY = (isGroundPound and cfg.groundPoundBuff) and 34.0 or 26.0
+
+            -- Небольшой отскок игрока при ударе
+            if m.action == ACT_DIVE or m.action == ACT_SLIDE_KICK then
+                m.forwardVel = -12.0
+            end
+
+            -- Оставляем в истории только саму точку клона (он полетит с неё, а после приземления от неё построится новый маршрут, как с пушкой/деревом)
+            history = { {
+                x = past.x,
+                y = past.y,
+                z = past.z,
+                yOffset = past.yOffset,
+                onGround = past.onGround,
+                inWater = past.inWater,
+                isSleeping = false,
+                yaw = past.yaw,
+                pitch = 0,
+                roll = 0,
+                curAnim = past.curAnim,
+                animFrame = past.animFrame,
+                animAccel = 0,
+                scaleX = past.scaleX,
+                scaleY = past.scaleY,
+                scaleZ = past.scaleZ
+            } }
+
+            play_sound(SOUND_ACTION_HIT, cloneObj.header.gfx.cameraToObject)
+            spawn_electric_pulse_ring(past.x, past.y, past.z)
+
+            -- Если клон может переходить в Rage Mode, удар злит его и сокращает оставшееся время до ярости
+            if cfg.rageAllowed and not isRage and cfg.kickRagePenaltyFrames > 0 then
+                chaseTimer = chaseTimer + cfg.kickRagePenaltyFrames
+                if chaseTimer >= cfg.rageTimeFrames then
+                    isRage = true
+                    spawn_electric_pulse_ring(past.x, past.y, past.z)
+                    if gfx ~= nil then
+                        play_sound(SOUND_OBJ_BOWSER_LAUGH, gfx.cameraToObject)
+                    end
+                end
+            end
+
+            return "hit"
+        end
+    end
+
+    return "none"
+end
+
 local function mario_update(m)
     if m.playerIndex ~= 0 then return end
 
@@ -741,40 +999,20 @@ local function mario_update(m)
     local isSleeping = (m.action == ACT_SLEEPING or m.action == ACT_START_SLEEPING or m.action == ACT_SHIVERING)
     local yOffset = get_model_y_offset(m)
 
-    if inSafeSpot then
+    -- Запись истории движения:
+    -- 1) Пока клон оглушён от пинка (kickStunTimer > 0), удерживаем только точку приземления клона (history[1]).
+    -- 2) Как только оглушение закончилось (wasStunned and kickStunTimer == 0), строим плавный путь-мостик от места падения клона до игрока.
+    if kickStunTimer > 0 then
+        while #history > 1 do
+            table.remove(history)
+        end
+    elseif inSafeSpot then
         while #history > 1 and not history[#history].onGround do
             table.remove(history)
         end
     else
-        if wasInSafeSpot and #history > 0 then
-            local anchor = history[#history]
-            local dx = m.pos.x - anchor.x
-            local dy = m.pos.y - anchor.y
-            local dz = m.pos.z - anchor.z
-            local gapDist = math.sqrt(dx * dx + dy * dy + dz * dz)
-            local bridgeSteps = math.max(cfg.delayFrames, math.floor(gapDist / 22.0))
-
-            for s = 1, bridgeSteps do
-                local t = s / bridgeSteps
-                table.insert(history, {
-                    x = anchor.x + dx * t,
-                    y = anchor.y + dy * t,
-                    z = anchor.z + dz * t,
-                    yOffset = yOffset,
-                    onGround = playerOnGround,
-                    inWater = playerInWater,
-                    isSleeping = false,
-                    yaw = m.faceAngle.y,
-                    pitch = 0,
-                    roll = 0,
-                    curAnim = animInfo.curAnim,
-                    animFrame = animInfo.animFrame,
-                    animAccel = animInfo.animAccel,
-                    scaleX = gfx.scale.x,
-                    scaleY = gfx.scale.y,
-                    scaleZ = gfx.scale.z
-                })
-            end
+        if (wasInSafeSpot or wasStunned) and #history > 0 then
+            build_bridge_to_player(history[#history], m, gfx, animInfo, yOffset, playerOnGround, playerInWater)
         elseif #history == 0 or not standing then
             table.insert(history, {
                 x = m.pos.x,
@@ -798,13 +1036,14 @@ local function mario_update(m)
     end
 
     wasInSafeSpot = inSafeSpot
+    wasStunned = (kickStunTimer > 0)
 
     local past = nil
     local canDamage = false
     local botOnGround = (history[1] ~= nil and history[1].onGround)
     local botInWater = (history[1] ~= nil and history[1].inWater)
 
-    if isRage and cfg.ragePauses and not inSafeSpot and not inDialogOrDoor and spawnWaitTimer <= 0 then
+    if isRage and cfg.ragePauses and not inSafeSpot and not inDialogOrDoor and spawnWaitTimer <= 0 and kickStunTimer <= 0 then
         if ragePauseTimer > 0 then
             ragePauseTimer = ragePauseTimer - 1
         else
@@ -818,7 +1057,40 @@ local function mario_update(m)
         ragePauseTimer = 0
     end
 
-    if spawnWaitTimer > 0 then
+    if kickStunTimer > 0 then
+        -- Состояние полёта и оглушения после пинка: клон отлетает и приземляется в конкретную точку
+        kickStunTimer = kickStunTimer - 1
+        canDamage = false
+        past = history[1]
+        if past ~= nil then
+            past.x = past.x + kickVelX
+            past.y = past.y + kickVelY
+            past.z = past.z + kickVelZ
+
+            kickVelX = kickVelX * 0.85
+            kickVelZ = kickVelZ * 0.85
+            kickVelY = math.max(kickVelY - 2.5, -35.0)
+
+            -- Проверка пола, чтобы клон остался на поверхности точки падения
+            local floorH = find_floor_height(past.x, past.y + 60, past.z)
+            if floorH ~= nil and floorH > -11000 and past.y <= floorH then
+                past.y = floorH
+                kickVelY = 0
+                past.onGround = true
+            else
+                past.onGround = false
+            end
+
+            -- Плавно выравниваем углы к концу оглушения, чтобы он встал на ноги в точке падения
+            if kickStunTimer > 12 then
+                past.yaw = past.yaw + 4096
+            else
+                past.pitch = 0
+                past.roll = 0
+            end
+            past.animAccel = 0
+        end
+    elseif spawnWaitTimer > 0 then
         if not standing and not inSafeSpot and not inDialogOrDoor then
             spawnWaitTimer = spawnWaitTimer - 1
         end
@@ -953,16 +1225,25 @@ local function mario_update(m)
             cGfx.animInfo.animAccel = past.animAccel
         end
 
-        cloneObj.oOpacity = math.random(120, 165)
+        cloneObj.oOpacity = (kickStunTimer > 0) and math.random(70, 110) or math.random(120, 165)
 
         spawn_white_fire_aura(past.x, past.y, past.z)
+
+        -- Проверяем пинок ДО проверки урона по игроку!
+        if spawnWaitTimer <= 0 then
+            local kickResult = try_kick_clone(m, past, gfx)
+            if kickResult == "hit" then
+                canDamage = false
+                wasStunned = true
+            end
+        end
 
         local dx = m.pos.x - past.x
         local dy = m.pos.y - past.y
         local dz = m.pos.z - past.z
         local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
 
-        if canDamage then
+        if canDamage and kickStunTimer <= 0 then
             if cfg.rageAllowed and not standing and not inSafeSpot and not inDialogOrDoor then
                 chaseTimer = chaseTimer + 1
             end
@@ -1075,6 +1356,18 @@ if hook_mod_menu_checkbox ~= nil then
         selectedPresetName = "Custom"
     end)
 
+    reg_menu_idx("canKickClone")
+    hook_mod_menu_checkbox("Allow Kicking Clone", draft.canKickClone, function(_, val)
+        draft.canKickClone = val
+        selectedPresetName = "Custom"
+    end)
+
+    reg_menu_idx("groundPoundBuff")
+    hook_mod_menu_checkbox("Ground Pound Buff (Rising Miss Chance)", draft.groundPoundBuff, function(_, val)
+        draft.groundPoundBuff = val
+        selectedPresetName = "Custom"
+    end)
+
     reg_menu_idx("rageAllowed")
     hook_mod_menu_checkbox("Allow Rage Mode", draft.rageAllowed, function(_, val)
         draft.rageAllowed = val
@@ -1140,6 +1433,18 @@ if hook_mod_menu_slider ~= nil then
     reg_menu_idx("musicVolume")
     hook_mod_menu_slider("Music Volume (%)", math.floor(draft.musicVolume * 100), 0, 100, function(_, val)
         draft.musicVolume = val / 100.0
+    end)
+
+    reg_menu_idx("kickStunFrames")
+    hook_mod_menu_slider("Kick Stun Duration (Frames, 30=1s)", draft.kickStunFrames, 15, 180, function(_, val)
+        draft.kickStunFrames = val
+        selectedPresetName = "Custom"
+    end)
+
+    reg_menu_idx("kickRagePenaltyFrames")
+    hook_mod_menu_slider("Kick Rage Timer Reduction (Seconds)", math.floor(draft.kickRagePenaltyFrames / 30), 0, 30, function(_, val)
+        draft.kickRagePenaltyFrames = val * 30
+        selectedPresetName = "Custom"
     end)
 
     reg_menu_idx("delayFrames")
