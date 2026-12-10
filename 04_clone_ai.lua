@@ -1,0 +1,692 @@
+-- 04_clone_ai.lua: ИИ преследования, усиление Rage Mode при пинках, Black Mode и логика Глаза
+local function get_model_y_offset(m)
+    local modelId = obj_get_model_id_extended(m.marioObj)
+    if VANILLA_MODELS[modelId] then
+        return 50 * m.marioObj.header.gfx.scale.y
+    end
+    return 0
+end
+
+local function build_bridge_to_player(anchor, m, gfx, animInfo, yOffset, playerOnGround, playerInWater)
+    local dx = m.pos.x - anchor.x
+    local dy = m.pos.y - anchor.y
+    local dz = m.pos.z - anchor.z
+    local gapDist = math.sqrt(dx * dx + dy * dy + dz * dz)
+    local bridgeSteps = math.max(cfg.delayFrames, math.floor(gapDist / 22.0))
+
+    for s = 1, bridgeSteps do
+        local t = s / bridgeSteps
+        table.insert(history, {
+            x = anchor.x + dx * t,
+            y = anchor.y + dy * t,
+            z = anchor.z + dz * t,
+            yOffset = yOffset,
+            onGround = playerOnGround,
+            inWater = playerInWater,
+            isSleeping = false,
+            yaw = m.faceAngle.y,
+            pitch = 0,
+            roll = 0,
+            curAnim = animInfo.curAnim,
+            animFrame = animInfo.animFrame,
+            animAccel = animInfo.animAccel,
+            scaleX = gfx.scale.x,
+            scaleY = gfx.scale.y,
+            scaleZ = gfx.scale.z
+        })
+    end
+end
+
+local function is_non_reset_cutscene(m)
+    local act = m.action
+    if act == ACT_READING_NPC_DIALOG or act == ACT_READING_SIGN or act == ACT_READING_AUTOMATIC_DIALOG or act ==
+        ACT_WAITING_FOR_DIALOG or act == ACT_PULLING_DOOR or act == ACT_PUSHING_DOOR or act == ACT_UNLOCKING_KEY_DOOR or
+        act == ACT_UNLOCKING_STAR_DOOR or act == ACT_ENTERING_STAR_DOOR or act == ACT_WARP_DOOR_SPAWN then
+        return true
+    end
+    return false
+end
+
+local function is_player_in_safe_spot(m)
+    local act = m.action
+
+    if cfg.nerfCannons then
+        if act == ACT_IN_CANNON or act == ACT_SHOT_FROM_CANNON then
+            return true
+        end
+    end
+
+    if cfg.nerfTrees then
+        if (act & ACT_FLAG_ON_POLE) ~= 0 then
+            return true
+        end
+        if act == ACT_GRAB_POLE_SLOW or act == ACT_GRAB_POLE_FAST or act == ACT_CLIMBING_POLE or act == ACT_HOLDING_POLE or
+            act == ACT_TOP_OF_POLE_TRANSITION or act == ACT_TOP_OF_POLE or act == ACT_TOP_OF_POLE_JUMP then
+            return true
+        end
+    end
+
+    return false
+end
+
+local function is_player_standing(m)
+    if is_player_in_safe_spot(m) then
+        return false
+    end
+    local onGround = (m.pos.y <= m.floorHeight + 5)
+    local speedXZ = math.sqrt(m.vel.x * m.vel.x + m.vel.z * m.vel.z)
+    -- Убрали проверку m.vel.y, так как на земле она всегда -4.0
+    return onGround and speedXZ < 1.0 and math.abs(m.forwardVel) < 1.0
+end
+
+local function is_player_moving_for_eye(m)
+    -- 1. Всегда проверяем ввод с контроллера (стик или кнопки действий)
+    if m.controller ~= nil then
+        if math.abs(m.controller.stickX) > 16 or math.abs(m.controller.stickY) > 16 then
+            return true
+        end
+        local forbiddenButtons = (A_BUTTON | B_BUTTON | Z_TRIG | L_TRIG | R_TRIG)
+        if (m.controller.buttonPressed & forbiddenButtons) ~= 0 or (m.controller.buttonDown & forbiddenButtons) ~= 0 then
+            return true
+        end
+    end
+
+    -- 2. Если нёрф защиты от толчков ВЫКЛЮЧЕН — проверяем физическую скорость (ветер, враги, скольжение)
+    if not cfg.nerfEyePush then
+        local onGround = (m.pos.y <= m.floorHeight + 10)
+        local speedXZ = math.sqrt(m.vel.x * m.vel.x + m.vel.z * m.vel.z)
+        local verticalMoving = (not onGround) and (math.abs(m.vel.y) > 2.5)
+        if speedXZ > 2.2 or verticalMoving or math.abs(m.forwardVel) > 2.2 then
+            return true
+        end
+    end
+
+    return false
+end
+
+local function activate_black_mode(x, y, z, yaw, gfx)
+    isBlackMode = true
+    isRage = false
+    isChasing = false
+    kickStunTimer = 0
+    eyeState = "hidden"
+    eyeTimer = math.random(90, 160)
+
+    blackCloneX = x
+    blackCloneY = y
+    blackCloneZ = z
+    blackCloneYaw = yaw
+    blackCloneInitialized = true
+
+    spawn_electric_pulse_ring(x, y, z)
+    if gfx ~= nil then
+        play_sound(SOUND_OBJ_BOWSER_LAUGH, gfx.cameraToObject)
+    end
+    if djui_popup_create ~= nil then
+        djui_popup_create("BLACK MODE ACTIVATED! Watch the Eye... Get a Star to escape!", 3)
+    end
+end
+
+local function try_kick_clone(m, past, gfx)
+    local isGroundPound = (m.action == ACT_GROUND_POUND or m.action == ACT_GROUND_POUND_LAND)
+    if not isGroundPound then
+        gpAttemptedThisAction = false
+    end
+
+    if isBlackMode or not cfg.canKickClone or kickStunTimer > 0 or past == nil or cloneObj == nil then
+        return "none"
+    end
+
+    if KICK_ACTIONS[m.action] then
+        local dx = past.x - m.pos.x
+        local dy = past.y - m.pos.y
+        local dz = past.z - m.pos.z
+        local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+
+        local effectiveRadius = (isGroundPound and cfg.groundPoundBuff) and (KICK_RADIUS + 40) or KICK_RADIUS
+
+        if dist < effectiveRadius then
+            if isGroundPound and cfg.groundPoundBuff then
+                if not gpAttemptedThisAction then
+                    gpAttemptedThisAction = true
+                    local roll = math.random()
+                    local currentMissChance = groundPoundMissChance
+                    groundPoundMissChance = math.min(0.90, groundPoundMissChance + 0.15)
+
+                    if roll < currentMissChance then
+                        play_sound(SOUND_ACTION_SPIN, cloneObj.header.gfx.cameraToObject)
+                        if djui_popup_create ~= nil then
+                            djui_popup_create(string.format("Ground Pound: No Damage! (Next Miss Chance: %d%%)",
+                                math.floor(groundPoundMissChance * 100)), 1)
+                        end
+                        return "gp_miss"
+                    else
+                        if djui_popup_create ~= nil then
+                            djui_popup_create(string.format("Ground Pound: CRITICAL STUN! (Next Miss Chance: %d%%)",
+                                math.floor(groundPoundMissChance * 100)), 1)
+                        end
+                    end
+                else
+                    return "gp_miss"
+                end
+            end
+
+            -- Пинки в Rage Mode: счётчик до Black Mode + усиление характеристик ярости
+            if isRage then
+                rageKickCount = rageKickCount + 1
+                if cfg.blackModeEnabled and rageKickCount >= blackModeKickThreshold then
+                    activate_black_mode(past.x, past.y, past.z, past.yaw, gfx)
+                    return "black_mode"
+                end
+            end
+
+            local stunMult = (isGroundPound and cfg.groundPoundBuff) and 1.45 or 1.0
+            if isRage and rageKickCount > 0 then
+                stunMult = stunMult * math.max(0.40, 1.0 - rageKickCount * 0.10)
+            end
+
+            local knockSpeed = (isGroundPound and cfg.groundPoundBuff) and 68.0 or 48.0
+
+            kickStunTimer = math.max(12, math.floor(cfg.kickStunFrames * stunMult))
+            kickVelX = sins(m.faceAngle.y) * knockSpeed
+            kickVelZ = coss(m.faceAngle.y) * knockSpeed
+            kickVelY = (isGroundPound and cfg.groundPoundBuff) and 34.0 or 26.0
+
+            if m.action == ACT_DIVE or m.action == ACT_SLIDE_KICK then
+                m.forwardVel = -12.0
+            end
+
+            history = {{
+                x = past.x,
+                y = past.y,
+                z = past.z,
+                yOffset = past.yOffset,
+                onGround = past.onGround,
+                inWater = past.inWater,
+                isSleeping = false,
+                yaw = past.yaw,
+                pitch = 0,
+                roll = 0,
+                curAnim = past.curAnim,
+                animFrame = past.animFrame,
+                animAccel = 0,
+                scaleX = past.scaleX,
+                scaleY = past.scaleY,
+                scaleZ = past.scaleZ
+            }}
+
+            play_sound(SOUND_ACTION_HIT, cloneObj.header.gfx.cameraToObject)
+            spawn_electric_pulse_ring(past.x, past.y, past.z)
+
+            if isRage and djui_popup_create ~= nil then
+                djui_popup_create(string.format("Rage Clone Enraged! (+Speed / -Pause) [%d]", rageKickCount), 1)
+            end
+
+            if cfg.rageAllowed and not isRage and cfg.kickRagePenaltyFrames > 0 then
+                chaseTimer = chaseTimer + cfg.kickRagePenaltyFrames
+                if chaseTimer >= cfg.rageTimeFrames then
+                    isRage = true
+                    spawn_electric_pulse_ring(past.x, past.y, past.z)
+                    if gfx ~= nil then
+                        play_sound(SOUND_OBJ_BOWSER_LAUGH, gfx.cameraToObject)
+                    end
+                end
+            end
+
+            return "hit"
+        end
+    end
+
+    return "none"
+end
+
+-- Поведение клона в Чёрном режиме (Black Mode)
+local function update_black_mode_clone(m)
+    local gfx = m.marioObj.header.gfx
+    local animInfo = gfx.animInfo
+    local yOffset = get_model_y_offset(m)
+
+    if not blackCloneInitialized then
+        local backYaw = m.faceAngle.y + 32768
+        blackCloneX = m.pos.x + sins(backYaw) * 480.0
+        blackCloneZ = m.pos.z + coss(backYaw) * 480.0
+        local floorH = find_floor_height(blackCloneX, m.pos.y + 120, blackCloneZ)
+        blackCloneY = (floorH ~= nil and floorH > -11000) and floorH or m.pos.y
+        blackCloneYaw = m.faceAngle.y
+        blackCloneInitialized = true
+    end
+
+    if (eyeGraceTimer or 0) > 0 then
+        eyeGraceTimer = eyeGraceTimer - 1
+    end
+
+    eyeTimer = eyeTimer - 1
+
+    if eyeState == "hidden" then
+        if eyeTimer <= 0 then
+            eyeState = "warning"
+            eyeTimer = cfg.eyeWarningFrames
+            -- Жуткий звук призрака при предупреждении
+            play_sound(SOUND_OBJ_BOO_BOUNCE_TOP, gfx.cameraToObject)
+        end
+    elseif eyeState == "warning" then
+        if eyeTimer <= 0 then
+            eyeState = "open"
+            eyeTimer = math.random(75, 135)
+            eyeGraceTimer = 8
+            -- Резкий пугающий удар при открытии глаза
+            play_sound(SOUND_OBJ_MAD_PIANO_CHOMPING, gfx.cameraToObject)
+        end
+    elseif eyeState == "open" then
+        if eyeTimer <= 0 then
+            eyeState = "hidden"
+            eyeTimer = math.random(120, 260)
+            if randomize_eye_position ~= nil then
+                randomize_eye_position() -- Глаз телепортируется в новое место экрана!
+            end
+        end
+    end
+
+    local dx = m.pos.x - blackCloneX
+    local dy = m.pos.y - blackCloneY
+    local dz = m.pos.z - blackCloneZ
+    local distXZ = math.sqrt(dx * dx + dz * dz)
+    local dist3D = math.sqrt(dx * dx + dy * dy + dz * dz)
+
+    if eyeState == "open" then
+        -- Клон стоит в Т-позе и смотрит на вас
+        if distXZ > 1.0 then
+            blackCloneYaw = atan2s(dz, dx)
+        end
+
+        -- Если игрок шевельнулся при открытом глазе (с буфером 8 кадров на остановку)
+        if (eyeGraceTimer or 0) <= 0 and is_player_moving_for_eye(m) then
+            blackCloneX = m.pos.x - sins(m.faceAngle.y) * 40.0
+            blackCloneZ = m.pos.z - coss(m.faceAngle.y) * 40.0
+            blackCloneY = m.pos.y
+            shockedByClone = true
+            m.hurtCounter = 32
+            set_mario_action(m, ACT_SHOCKED, 0)
+            play_sound(SOUND_MARIO_ATTACKED, gfx.cameraToObject)
+            reset_clone()
+            return
+        end
+    else
+        -- Пока глаз закрыт или мигает, клон поворачивается к вам
+        if distXZ > 1.0 then
+            blackCloneYaw = atan2s(dz, dx)
+        end
+        -- Если вы ушли слишком далеко по горизонтали (> 900), он тихо подтягивается
+        if distXZ > 900.0 then
+            blackCloneX = blackCloneX + (dx / distXZ) * 18.0
+            blackCloneZ = blackCloneZ + (dz / distXZ) * 18.0
+        end
+    end
+
+    -- ВСЕГДА подстраиваем высоту клона (вверх и вниз), даже если он стоит на месте
+    local floorH = find_floor_height(blackCloneX, blackCloneY + 120.0, blackCloneZ)
+    local targetY = m.pos.y
+    -- Если под клоном есть пол недалеко от высоты игрока, ставим на пол; иначе левитирует на высоте игрока
+    if floorH ~= nil and floorH > -11000 and math.abs(floorH - m.pos.y) < 150.0 then
+        targetY = floorH
+    end
+    blackCloneY = blackCloneY + (targetY - blackCloneY) * 0.15
+
+    local posY = blackCloneY + yOffset
+    if cloneObj == nil or cloneObj.activeFlags == ACTIVE_FLAG_DEACTIVATED then
+        cloneObj = spawn_non_sync_object(id_bhvStaticObject, E_MODEL_LUIGI, blackCloneX, posY, blackCloneZ, nil)
+    end
+    if cloneObj ~= nil then
+        cloneObj.hookRender = 1
+        obj_set_model_extended(cloneObj, E_MODEL_LUIGI)
+        cloneObj.globalPlayerIndex = gNetworkPlayers[0].globalIndex
+        cloneObj.oPosX = blackCloneX
+        cloneObj.oPosY = posY
+        cloneObj.oPosZ = blackCloneZ
+        cloneObj.oFaceAngleYaw = blackCloneYaw
+        cloneObj.oFaceAnglePitch = 0
+        cloneObj.oFaceAngleRoll = 0
+
+        local cGfx = cloneObj.header.gfx
+        vec3f_set(cGfx.pos, blackCloneX, posY, blackCloneZ)
+        vec3s_set(cGfx.angle, 0, blackCloneYaw, 0)
+        vec3f_set(cGfx.scale, 1.0, 1.0, 1.0)
+
+        -- Берём базовую скелетную структуру анимации от игрока и замораживаем вертикальную позу
+        if m.marioObj ~= nil and m.marioObj.header.gfx.animInfo.curAnim ~= nil then
+            cGfx.animInfo.curAnim = m.marioObj.header.gfx.animInfo.curAnim
+        end
+        if MARIO_ANIM_WATER_IDLE ~= nil then
+            cGfx.animInfo.animID = MARIO_ANIM_WATER_IDLE
+        end
+        cGfx.animInfo.animFrame = 0
+        cGfx.animInfo.animAccel = 0
+
+        cloneObj.oOpacity = 255
+
+        local cGfx = cloneObj.header.gfx
+        vec3f_set(cGfx.pos, blackCloneX, posY, blackCloneZ)
+        vec3s_set(cGfx.angle, 0, blackCloneYaw, 0)
+        vec3f_set(cGfx.scale, 1.0, 1.0, 1.0)
+        cGfx.animInfo.animFrame = 0
+        cGfx.animInfo.animAccel = 0
+
+        cloneObj.oOpacity = 255
+        spawn_white_fire_aura(blackCloneX, blackCloneY, blackCloneZ)
+        if dist3D < cfg.killRadius then
+            shockedByClone = true
+            m.hurtCounter = 32
+            set_mario_action(m, ACT_SHOCKED, 0)
+            play_sound(SOUND_MARIO_ATTACKED, gfx.cameraToObject)
+            reset_clone()
+        end
+    end
+end
+function update_clone_ai(m)
+    if m.playerIndex ~= 0 then
+        return
+    end
+
+    -- Не обновляем таймер глаза и не атакуем игрока, пока открыта пауза или меню DJUI
+    local inPauseMenu = (is_game_paused ~= nil and is_game_paused())
+        or (djui_hud_is_pause_menu_created ~= nil and djui_hud_is_pause_menu_created())
+        or (m.action == ACT_READING_AUTOMATIC_DIALOG or m.action == ACT_READING_NPC_DIALOG or m.action == ACT_READING_SIGN)
+
+    if inPauseMenu then
+        -- Даём небольшой буфер после выхода из паузы, чтобы нажатие кнопки закрытия меню не убило игрока
+        eyeGraceTimer = math.max(eyeGraceTimer or 0, 12)
+        return
+    end
+    
+    restore_player_appearance()
+    if not cfg.cloneEnabled then
+        if cloneObj ~= nil then
+            reset_clone()
+        end
+        return
+    end
+    m.marioObj.hookRender = 1
+    if shockedByClone or m.action == ACT_SHOCKED or m.action == ACT_WATER_SHOCKED or m.action == ACT_ELECTROCUTION then
+        reset_clone()
+        return
+    end
+    if m.health <= 0xFF then
+        reset_clone()
+        return
+    end
+    local inDialogOrDoor = cfg.nerfDoorsDialogs and is_non_reset_cutscene(m)
+    local actionGroup = (m.action & ACT_GROUP_MASK)
+    if actionGroup == ACT_GROUP_CUTSCENE and not inDialogOrDoor then
+        reset_clone()
+        return
+    end
+    -- Если активен Чёрный режим (не сбрасывается до выхода с сервера или получения звезды)
+    if isBlackMode and cfg.blackModeEnabled then
+        update_black_mode_clone(m)
+        return
+    end
+    if not cfg.rageAllowed then
+        isRage = false
+        chaseTimer = 0
+    elseif cfg.perpetualRage then
+        isRage = true
+    end
+    local gfx = m.marioObj.header.gfx
+    local animInfo = gfx.animInfo
+    local standing = is_player_standing(m)
+    local inSafeSpot = is_player_in_safe_spot(m)
+    local playerOnGround = (m.pos.y <= m.floorHeight + 5) and not inSafeSpot
+    local playerInWater = ((m.action & ACT_FLAG_SWIMMING) ~= 0) or ((m.action & ACT_FLAG_METAL_WATER) ~= 0) or
+                              (m.pos.y < m.waterLevel - 20)
+    local isSleeping = (m.action == ACT_SLEEPING or m.action == ACT_START_SLEEPING or m.action == ACT_SHIVERING)
+    local yOffset = get_model_y_offset(m)
+    if kickStunTimer > 0 then
+        while #history > 1 do
+            table.remove(history)
+        end
+    elseif inSafeSpot then
+        while #history > 1 and not history[#history].onGround do
+            table.remove(history)
+        end
+    else
+        if (wasInSafeSpot or wasStunned) and #history > 0 then
+            build_bridge_to_player(history[#history], m, gfx, animInfo, yOffset, playerOnGround, playerInWater)
+        elseif #history == 0 or not standing then
+            table.insert(history, {
+                x = m.pos.x,
+                y = m.pos.y,
+                z = m.pos.z,
+                yOffset = yOffset,
+                onGround = playerOnGround,
+                inWater = playerInWater,
+                isSleeping = isSleeping,
+                yaw = m.faceAngle.y,
+                pitch = m.faceAngle.x,
+                roll = m.faceAngle.z,
+                curAnim = animInfo.curAnim,
+                animFrame = animInfo.animFrame,
+                animAccel = animInfo.animAccel,
+                scaleX = gfx.scale.x,
+                scaleY = gfx.scale.y,
+                scaleZ = gfx.scale.z
+            })
+        end
+    end
+    wasInSafeSpot = inSafeSpot
+    wasStunned = (kickStunTimer > 0)
+    local past = nil
+    local canDamage = false
+    local botOnGround = (history[1] ~= nil and history[1].onGround)
+    local botInWater = (history[1] ~= nil and history[1].inWater)
+    -- Паузы в Rage Mode: чем больше пинков получил клон в ярости, тем короче и реже паузы
+    if isRage and cfg.ragePauses and not inSafeSpot and not inDialogOrDoor and spawnWaitTimer <= 0 and kickStunTimer <=
+        0 then
+        if ragePauseTimer > 0 then
+            ragePauseTimer = ragePauseTimer - 1
+        else
+            rageNextPauseCooldown = rageNextPauseCooldown - 1
+            if rageNextPauseCooldown <= 0 then
+                local minPause = math.max(5, 22 - rageKickCount * 3)
+                local maxPause = math.max(10, 42 - rageKickCount * 5)
+                ragePauseTimer = math.random(minPause, maxPause)
+                rageNextPauseCooldown = math.random(135 + rageKickCount * 20, 225 + rageKickCount * 30)
+            end
+        end
+    else
+        ragePauseTimer = 0
+    end
+    if kickStunTimer > 0 then
+        kickStunTimer = kickStunTimer - 1
+        canDamage = false
+        past = history[1]
+        if past ~= nil then
+            past.x = past.x + kickVelX
+            past.y = past.y + kickVelY
+            past.z = past.z + kickVelZ
+            kickVelX = kickVelX * 0.85
+            kickVelZ = kickVelZ * 0.85
+            kickVelY = math.max(kickVelY - 2.5, -35.0)
+            local floorH = find_floor_height(past.x, past.y + 60, past.z)
+            if floorH ~= nil and floorH > -11000 and past.y <= floorH then
+                past.y = floorH
+                kickVelY = 0
+                past.onGround = true
+            else
+                past.onGround = false
+            end
+            if kickStunTimer > 12 then
+                past.yaw = past.yaw + 4096
+            else
+                past.pitch = 0
+                past.roll = 0
+            end
+            past.animAccel = 0
+        end
+    elseif spawnWaitTimer > 0 then
+        if not standing and not inSafeSpot and not inDialogOrDoor then
+            spawnWaitTimer = spawnWaitTimer - 1
+        end
+        past = history[1]
+        canDamage = false
+    elseif inDialogOrDoor then
+        canDamage = false
+        past = history[1]
+        if past ~= nil then
+            past.animAccel = 0
+        end
+    elseif inSafeSpot then
+        canDamage = false
+        if #history > 1 then
+            past = table.remove(history, 1)
+        else
+            past = history[1]
+            if past ~= nil then
+                past.pitch = 0
+                past.roll = 0
+                past.animAccel = 0
+            end
+        end
+    elseif isRage and cfg.ragePauses and ragePauseTimer > 0 then
+        canDamage = true
+        past = history[1]
+        if past ~= nil then
+            past.animAccel = 0
+        end
+    elseif not isRage and standing and botOnGround then
+        canDamage = true
+        past = history[1]
+        if past ~= nil then
+            past.curAnim = animInfo.curAnim
+            past.animFrame = animInfo.animFrame
+            past.animAccel = animInfo.animAccel
+            past.isSleeping = isSleeping
+        end
+    else
+        canDamage = true
+        local steps = 1
+        if isRage then
+            local effectiveMinHist = math.max(8, RAGE_MIN_HISTORY - rageKickCount * 2)
+            local effectiveRageSpeed = cfg.rageExtraSpeed + (rageKickCount * cfg.rageKickSpeedBonus)
+            if #history > effectiveMinHist then
+                speedAccum = speedAccum + effectiveRageSpeed
+                while speedAccum >= 1.0 do
+                    steps = steps + 1
+                    speedAccum = speedAccum - 1.0
+                end
+            else
+                speedAccum = 0
+            end
+        elseif isChasing and #history > 12 then
+            speedAccum = speedAccum + cfg.chaseExtraSpeed
+            if speedAccum >= 1.0 then
+                steps = 2
+                speedAccum = speedAccum - 1.0
+            end
+        elseif not isChasing and not standing and #history < cfg.delayFrames then
+            speedAccum = speedAccum + 0.25
+            if speedAccum >= 1.0 then
+                steps = 0
+                speedAccum = speedAccum - 1.0
+            end
+        else
+            speedAccum = 0
+        end
+        if not isRage and not isChasing and steps > 0 and cfg.baseSlowdown > 0 then
+            baseSlowAccum = baseSlowAccum + cfg.baseSlowdown
+            if baseSlowAccum >= 1.0 then
+                steps = steps - 1
+                baseSlowAccum = baseSlowAccum - 1.0
+            end
+        else
+            baseSlowAccum = 0
+        end
+        if cfg.nerfWater and botInWater and steps > 0 and cfg.waterSlowdown > 0 then
+            slowAccum = slowAccum + cfg.waterSlowdown
+            if slowAccum >= 1.0 then
+                steps = steps - 1
+                slowAccum = slowAccum - 1.0
+            end
+        else
+            slowAccum = 0
+        end
+        for i = 1, steps do
+            if #history > 1 then
+                past = table.remove(history, 1)
+            end
+        end
+        if past == nil then
+            past = history[1]
+        end
+    end
+    if past == nil then
+        return
+    end
+    local currentOffset = past.isSleeping and 0 or (past.yOffset or 0)
+    local posY = past.y + currentOffset
+    if cloneObj == nil or cloneObj.activeFlags == ACTIVE_FLAG_DEACTIVATED then
+        cloneObj = spawn_non_sync_object(id_bhvStaticObject, E_MODEL_MARIO, past.x, posY, past.z, nil)
+    end
+    if cloneObj ~= nil then
+        cloneObj.hookRender = 1
+        obj_set_model_extended(cloneObj, obj_get_model_id_extended(m.marioObj))
+        cloneObj.globalPlayerIndex = gNetworkPlayers[0].globalIndex
+        cloneObj.oPosX = past.x
+        cloneObj.oPosY = posY
+        cloneObj.oPosZ = past.z
+        cloneObj.oFaceAngleYaw = past.yaw
+        cloneObj.oFaceAnglePitch = past.pitch
+        cloneObj.oFaceAngleRoll = past.roll
+        local cGfx = cloneObj.header.gfx
+        vec3f_set(cGfx.pos, past.x, posY, past.z)
+        vec3s_set(cGfx.angle, past.pitch, past.yaw, past.roll)
+        vec3f_set(cGfx.scale, past.scaleX, past.scaleY, past.scaleZ)
+        if past.curAnim ~= nil then
+            cGfx.animInfo.curAnim = past.curAnim
+            cGfx.animInfo.animFrame = past.animFrame
+            cGfx.animInfo.animAccel = past.animAccel
+        end
+        cloneObj.oOpacity = (kickStunTimer > 0) and math.random(70, 110) or math.random(120, 165)
+        spawn_white_fire_aura(past.x, past.y, past.z)
+        if spawnWaitTimer <= 0 then
+            local kickResult = try_kick_clone(m, past, gfx)
+            if kickResult == "black_mode" then
+                return
+            elseif kickResult == "hit" then
+                canDamage = false
+                wasStunned = true
+            end
+        end
+        local dx = m.pos.x - past.x
+        local dy = m.pos.y - past.y
+        local dz = m.pos.z - past.z
+        local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if canDamage and kickStunTimer <= 0 then
+            if cfg.rageAllowed and not standing and not inSafeSpot and not inDialogOrDoor then
+                chaseTimer = chaseTimer + 1
+            end
+            if cfg.rageAllowed and not isRage and (cfg.perpetualRage or chaseTimer >= cfg.rageTimeFrames) then
+                isRage = true
+                spawn_electric_pulse_ring(past.x, past.y, past.z)
+                play_sound(SOUND_OBJ_BOWSER_LAUGH, gfx.cameraToObject)
+            end
+            if not isRage then
+                if dist > cfg.chaseRadius then
+                    isChasing = true
+                elseif dist < cfg.catchupRadius then
+                    isChasing = false
+                end
+            end
+            if isRage or dist < SOUND_RADIUS then
+                play_sound(SOUND_MOVING_SHOCKED, cGfx.cameraToObject)
+            end
+            local effectiveKillRadius = cfg.killRadius + (isRage and (rageKickCount * 4) or 0)
+            if dist < effectiveKillRadius then
+                shockedByClone = true
+                m.hurtCounter = 32
+                set_mario_action(m, ACT_SHOCKED, 0)
+                play_sound(SOUND_MARIO_ATTACKED, gfx.cameraToObject)
+                reset_clone()
+            end
+        end
+    end
+end
