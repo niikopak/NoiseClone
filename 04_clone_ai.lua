@@ -185,7 +185,21 @@ local function try_kick_clone(m, past, gfx)
                 stunMult = stunMult * math.max(0.40, 1.0 - rageKickCount * 0.10)
             end
 
-            local knockSpeed = (isGroundPound and cfg.groundPoundBuff) and 68.0 or 48.0
+            local baseKnockSpeed = (isGroundPound and cfg.groundPoundBuff) and 68.0 or 48.0
+
+            -- Учитываем серверную настройку Knockback Strength (по умолчанию в SM64 норма равна 25)
+             local serverKbMult = 1.0
+            if gServerSettings ~= nil then
+                local ok, kbVal = pcall(function() return gServerSettings.playerKnockbackStrength end)
+                if ok and kbVal ~= nil then
+                    local normalKb = KNOCKBACK_STRENGTH_NORMAL or 25
+                    if normalKb > 0 then
+                        serverKbMult = kbVal / normalKb
+                    end
+                end
+            end
+
+            local knockSpeed = baseKnockSpeed * serverKbMult
 
             kickStunTimer = math.max(12, math.floor(cfg.kickStunFrames * stunMult))
             kickVelX = sins(m.faceAngle.y) * knockSpeed
@@ -238,6 +252,42 @@ local function try_kick_clone(m, past, gfx)
     end
 
     return "none"
+end
+
+local shakeTickCounter = 0
+
+local function update_proximity_camera_shake(m)
+    if not cfg.cloneEnabled or not cfg.shakeEnabled or cloneObj == nil then
+        return
+    end
+    if (is_game_paused ~= nil and is_game_paused()) or (emergeTimer or 0) > 0 then
+        return
+    end
+
+    local dx = cloneObj.oPosX - m.pos.x
+    local dy = cloneObj.oPosY - m.pos.y
+    local dz = cloneObj.oPosZ - m.pos.z
+    local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+
+    local shakeStartDist = math.max(50.0, cfg.shakeRadius or 520.0)
+    if dist < shakeStartDist then
+        local factor = 1.0 - (dist / shakeStartDist)
+        if isRage or isBlackMode then
+            factor = math.min(1.0, factor * 1.15)
+        end
+
+        shakeTickCounter = shakeTickCounter + 1
+        -- Более редкие и мягкие импульсы (раз в 18 кадров издалека -> раз в 7 кадров вплотную)
+        local interval = math.max(7, math.floor(18 - factor * 11))
+
+        if factor > 0.25 and (shakeTickCounter % interval == 0) then
+            if set_camera_shake_from_point ~= nil then
+                set_camera_shake_from_point(SHAKE_POS_SMALL, m.pos.x, m.pos.y, m.pos.z)
+            end
+        end
+    else
+        shakeTickCounter = 0
+    end
 end
 
 -- Поведение клона в Чёрном режиме (Black Mode)
@@ -382,42 +432,6 @@ local function update_black_mode_clone(m)
         end
     end
     update_proximity_camera_shake(m)
-end
-
-local shakeTickCounter = 0
-
-local function update_proximity_camera_shake(m)
-    if not cfg.cloneEnabled or not cfg.shakeEnabled or cloneObj == nil then
-        return
-    end
-    if (is_game_paused ~= nil and is_game_paused()) or (emergeTimer or 0) > 0 then
-        return
-    end
-
-    local dx = cloneObj.oPosX - m.pos.x
-    local dy = cloneObj.oPosY - m.pos.y
-    local dz = cloneObj.oPosZ - m.pos.z
-    local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
-
-    local shakeStartDist = math.max(50.0, cfg.shakeRadius or 520.0)
-    if dist < shakeStartDist then
-        local factor = 1.0 - (dist / shakeStartDist)
-        if isRage or isBlackMode then
-            factor = math.min(1.0, factor * 1.15)
-        end
-
-        shakeTickCounter = shakeTickCounter + 1
-        -- Более редкие и мягкие импульсы (раз в 18 кадров издалека -> раз в 7 кадров вплотную)
-        local interval = math.max(7, math.floor(18 - factor * 11))
-
-        if factor > 0.25 and (shakeTickCounter % interval == 0) then
-            if set_camera_shake_from_point ~= nil then
-                set_camera_shake_from_point(SHAKE_POS_SMALL, m.pos.x, m.pos.y, m.pos.z)
-            end
-        end
-    else
-        shakeTickCounter = 0
-    end
 end
 
 function update_clone_ai(m)
