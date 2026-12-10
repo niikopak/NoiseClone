@@ -381,23 +381,62 @@ local function update_black_mode_clone(m)
             reset_clone()
         end
     end
+    update_proximity_camera_shake(m)
 end
+
+local shakeTickCounter = 0
+
+local function update_proximity_camera_shake(m)
+    if not cfg.cloneEnabled or not cfg.shakeEnabled or cloneObj == nil then
+        return
+    end
+    if (is_game_paused ~= nil and is_game_paused()) or (emergeTimer or 0) > 0 then
+        return
+    end
+
+    local dx = cloneObj.oPosX - m.pos.x
+    local dy = cloneObj.oPosY - m.pos.y
+    local dz = cloneObj.oPosZ - m.pos.z
+    local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+
+    local shakeStartDist = math.max(50.0, cfg.shakeRadius or 520.0)
+    if dist < shakeStartDist then
+        local factor = 1.0 - (dist / shakeStartDist)
+        if isRage or isBlackMode then
+            factor = math.min(1.0, factor * 1.15)
+        end
+
+        shakeTickCounter = shakeTickCounter + 1
+        -- Более редкие и мягкие импульсы (раз в 18 кадров издалека -> раз в 7 кадров вплотную)
+        local interval = math.max(7, math.floor(18 - factor * 11))
+
+        if factor > 0.25 and (shakeTickCounter % interval == 0) then
+            if set_camera_shake_from_point ~= nil then
+                set_camera_shake_from_point(SHAKE_POS_SMALL, m.pos.x, m.pos.y, m.pos.z)
+            end
+        end
+    else
+        shakeTickCounter = 0
+    end
+end
+
 function update_clone_ai(m)
     if m.playerIndex ~= 0 then
         return
     end
 
     -- Не обновляем таймер глаза и не атакуем игрока, пока открыта пауза или меню DJUI
-    local inPauseMenu = (is_game_paused ~= nil and is_game_paused())
-        or (djui_hud_is_pause_menu_created ~= nil and djui_hud_is_pause_menu_created())
-        or (m.action == ACT_READING_AUTOMATIC_DIALOG or m.action == ACT_READING_NPC_DIALOG or m.action == ACT_READING_SIGN)
+    local inPauseMenu = (is_game_paused ~= nil and is_game_paused()) or
+                            (djui_hud_is_pause_menu_created ~= nil and djui_hud_is_pause_menu_created()) or
+                            (m.action == ACT_READING_AUTOMATIC_DIALOG or m.action == ACT_READING_NPC_DIALOG or m.action ==
+                                ACT_READING_SIGN)
 
     if inPauseMenu then
         -- Даём небольшой буфер после выхода из паузы, чтобы нажатие кнопки закрытия меню не убило игрока
         eyeGraceTimer = math.max(eyeGraceTimer or 0, 12)
         return
     end
-    
+
     restore_player_appearance()
     if not cfg.cloneEnabled then
         if cloneObj ~= nil then
@@ -478,22 +517,30 @@ function update_clone_ai(m)
     local canDamage = false
     local botOnGround = (history[1] ~= nil and history[1].onGround)
     local botInWater = (history[1] ~= nil and history[1].inWater)
-    -- Паузы в Rage Mode: чем больше пинков получил клон в ярости, тем короче и реже паузы
-    if isRage and cfg.ragePauses and not inSafeSpot and not inDialogOrDoor and spawnWaitTimer <= 0 and kickStunTimer <=
-        0 then
+    -- Паузы в Rage Mode: частые двойные остановки на сверхкоротких дистанциях
+    if isRage and cfg.ragePauses and not inSafeSpot and not inDialogOrDoor and spawnWaitTimer <= 0 and kickStunTimer <= 0 then
         if ragePauseTimer > 0 then
             ragePauseTimer = ragePauseTimer - 1
         else
             rageNextPauseCooldown = rageNextPauseCooldown - 1
             if rageNextPauseCooldown <= 0 then
-                local minPause = math.max(5, 22 - rageKickCount * 3)
-                local maxPause = math.max(10, 42 - rageKickCount * 5)
+                local minPause = math.max(5, 16 - rageKickCount * 2)
+                local maxPause = math.max(10, 30 - rageKickCount * 4)
                 ragePauseTimer = math.random(minPause, maxPause)
-                rageNextPauseCooldown = math.random(135 + rageKickCount * 20, 225 + rageKickCount * 30)
+
+                -- С шансом 75% делает вторую остановку сразу после крошечного рывка (5–14 кадров = ~2–5 метров)
+                if not rageDoublePauseActive and math.random() < 0.75 then
+                    rageDoublePauseActive = true
+                    rageNextPauseCooldown = math.random(5, 14)
+                else
+                    rageDoublePauseActive = false
+                    rageNextPauseCooldown = math.random(75 + rageKickCount * 14, 140 + rageKickCount * 20)
+                end
             end
         end
     else
         ragePauseTimer = 0
+        rageDoublePauseActive = false
     end
     if kickStunTimer > 0 then
         kickStunTimer = kickStunTimer - 1
@@ -526,8 +573,7 @@ function update_clone_ai(m)
         if not standing and not inSafeSpot and not inDialogOrDoor then
             spawnWaitTimer = spawnWaitTimer - 1
         end
-        past = history[1]
-        canDamage = false
+        return
     elseif inDialogOrDoor then
         canDamage = false
         past = history[1]
@@ -621,8 +667,39 @@ function update_clone_ai(m)
     if past == nil then
         return
     end
+
     local currentOffset = past.isSleeping and 0 or (past.yOffset or 0)
-    local posY = past.y + currentOffset
+    local groundPosY = past.y + currentOffset
+
+    -- Теперь cloneObj создаётся РОВНО в тот момент, когда spawnWaitTimer дошёл до 0!
+    if cloneObj == nil or cloneObj.activeFlags == ACTIVE_FLAG_DEACTIVATED then
+        emergeTimer = 60 -- 2 секунды подъёма из-под земли
+        cloneObj = spawn_non_sync_object(id_bhvStaticObject, E_MODEL_MARIO, past.x, groundPosY - 180.0, past.z, nil)
+        if cloneObj ~= nil and play_sound ~= nil then
+            play_sound(SOUND_GENERAL_BREAK_BOX, gfx.cameraToObject)
+        end
+    end
+
+    local isEmerging = false
+    local posY = groundPosY
+    local emergePitch = 0
+
+    if (emergeTimer or 0) > 0 then
+        isEmerging = true
+        emergeTimer = emergeTimer - 1
+        local progress = 1.0 - (emergeTimer / 60.0)
+        posY = groundPosY - 180.0 * (1.0 - progress)
+        emergePitch = math.floor(-0x2200 * (1.0 - progress))
+        canDamage = false
+
+        if emergeTimer % 2 == 0 and spawn_non_sync_object ~= nil then
+            spawn_non_sync_object(id_bhvMistCircParticleSpawner, E_MODEL_MIST, past.x, past.y + 8.0, past.z, nil)
+        end
+        if emergeTimer % 6 == 0 and set_camera_shake_from_point ~= nil then
+            set_camera_shake_from_point(SHAKE_POS_SMALL, past.x, past.y, past.z)
+        end
+    end
+
     if cloneObj == nil or cloneObj.activeFlags == ACTIVE_FLAG_DEACTIVATED then
         cloneObj = spawn_non_sync_object(id_bhvStaticObject, E_MODEL_MARIO, past.x, posY, past.z, nil)
     end
@@ -633,18 +710,71 @@ function update_clone_ai(m)
         cloneObj.oPosX = past.x
         cloneObj.oPosY = posY
         cloneObj.oPosZ = past.z
+        -- Отслеживание VHS-статусов (PAUSE / PLAY / FF>>) без мигания
+        if cloneVhsPlayTimer > 0 then
+            cloneVhsPlayTimer = cloneVhsPlayTimer - 1
+        end
+
+        if cloneObj ~= nil then
+            local movedDist = math.sqrt((cloneObj.oPosX - (prevCloneX or cloneObj.oPosX)) ^ 2 +
+                                            (cloneObj.oPosZ - (prevCloneZ or cloneObj.oPosZ)) ^ 2)
+            prevCloneX = cloneObj.oPosX
+            prevCloneZ = cloneObj.oPosZ
+
+            local forcedPause = isEmerging or (spawnWaitTimer > 0) or (kickStunTimer > 0) or (ragePauseTimer > 0) or wasInSafeSpot
+            if movedDist < 0.5 or forcedPause then
+                stoppedFramesCounter = (stoppedFramesCounter or 0) + 1
+            else
+                stoppedFramesCounter = 0
+            end
+
+            -- Настоящая пауза срабатывает только после 5 кадров стояния (или принудительной паузы)
+            local currentlyStopped = forcedPause or ((stoppedFramesCounter or 0) >= 5)
+
+            -- Если вышел из паузы и пошёл -> запускаем надпись PLAY на 55 кадров
+            if isCloneStopped and not currentlyStopped then
+                cloneVhsPlayTimer = 55
+            end
+            isCloneStopped = currentlyStopped
+
+            if isRage then
+                cloneVhsState = "none"
+            elseif currentlyStopped then
+                cloneVhsState = "pause"
+            elseif cloneVhsPlayTimer > 0 then
+                -- PLAY показывается чётко и не перекрывается сразу после старта
+                cloneVhsState = "play"
+            elseif isChasing then
+                cloneVhsState = "ff"
+            else
+                cloneVhsState = "none"
+            end
+        else
+            stoppedFramesCounter = 0
+            isCloneStopped = false
+            cloneVhsState = "none"
+        end
+
+        local finalPitch = isEmerging and emergePitch or past.pitch
         cloneObj.oFaceAngleYaw = past.yaw
-        cloneObj.oFaceAnglePitch = past.pitch
+        cloneObj.oFaceAnglePitch = finalPitch
         cloneObj.oFaceAngleRoll = past.roll
         local cGfx = cloneObj.header.gfx
         vec3f_set(cGfx.pos, past.x, posY, past.z)
-        vec3s_set(cGfx.angle, past.pitch, past.yaw, past.roll)
+        vec3s_set(cGfx.angle, finalPitch, past.yaw, past.roll)
         vec3f_set(cGfx.scale, past.scaleX, past.scaleY, past.scaleZ)
-        if past.curAnim ~= nil then
+
+        if isEmerging then
+            -- Вертикальная поза с вытянутыми руками при подъёме из-под земли
+            cGfx.animInfo.curAnim = animInfo.curAnim
+            cGfx.animInfo.animFrame = 0
+            cGfx.animInfo.animAccel = 0
+        elseif past.curAnim ~= nil then
             cGfx.animInfo.curAnim = past.curAnim
             cGfx.animInfo.animFrame = past.animFrame
             cGfx.animInfo.animAccel = past.animAccel
         end
+
         cloneObj.oOpacity = (kickStunTimer > 0) and math.random(70, 110) or math.random(120, 165)
         spawn_white_fire_aura(past.x, past.y, past.z)
         if spawnWaitTimer <= 0 then
@@ -689,4 +819,5 @@ function update_clone_ai(m)
             end
         end
     end
+    update_proximity_camera_shake(m)
 end

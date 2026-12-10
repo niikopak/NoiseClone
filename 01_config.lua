@@ -1,5 +1,5 @@
 -- 01_config.lua: Настройки мода, сохранение через mod_storage, пресеты и глобальные переменные состояния
-PLAYLIST_FILES = {"chase1.mp3", "chase2.mp3", "chase3.mp3", "chase4.mp3"}
+PLAYLIST_FILES = {}
 
 SOUND_RADIUS = 650 -- Дистанция звука электричества
 RAGE_MIN_HISTORY = 24 -- Минимальный буфер истории в Rage Mode
@@ -47,8 +47,9 @@ cfg = {
     nerfCannons = true, -- Нёрф 2: Ожидание у пушек
     nerfDoorsDialogs = true, -- Нёрф 3: Пауза при диалогах и проходе в двери
     nerfWater = true, -- Нёрф 4: Замедление в воде
-    musicEnabled = true, -- Музыка погони
-    musicVolume = 1.0, -- Громкость темы погони (0.0 - 1.0)
+    musicEnabled = true,
+    musicVolume = 0.65,
+    playlistText = "1.mp3", -- Список треков из sound/playlist/ через запятую
     delayFrames = 60, -- Задержка преследования в кадрах
     killRadius = 75, -- Радиус касания
     chaseRadius = 1200, -- Дистанция ускорения (синий режим)
@@ -57,7 +58,11 @@ cfg = {
     chaseExtraSpeed = 0.35, -- Прибавка к скорости в синем режиме (+35%)
     rageTimeFrames = 1350, -- Время до Rage Mode в кадрах (45 сек * 30 FPS)
     rageExtraSpeed = 0.55, -- Прибавка к скорости в Rage Mode (+55%)
-    waterSlowdown = 0.25 -- Сила замедления в воде (-25%)
+    waterSlowdown = 0.25, -- Сила замедления в воде (-25%)
+    shakeEnabled = true,           -- Включить тряску камеры при приближении клона
+    shakeRadius = 520,             -- Радиус начала тряски камеры
+    staticNoiseEnabled = true,     -- Включить VHS-шум по краям экрана при приближении
+    staticNoiseRadius = 900,       -- Радиус начала VHS-шума по краям
 }
 
 -- Сохраняем эталонные настройки по умолчанию до загрузки из mod_storage
@@ -92,6 +97,8 @@ function save_settings_to_storage()
             else
                 mod_storage_save(k, tostring(v))
             end
+        elseif type(v) == "string" then
+            mod_storage_save(k, v)
         end
     end
 
@@ -132,6 +139,11 @@ function load_settings_from_storage()
                 if num ~= nil then
                     cfg[k] = num
                 end
+            end
+        elseif type(defaultVal) == "string" then
+            local raw = mod_storage_load(k)
+            if raw ~= nil then
+                cfg[k] = raw
             end
         end
     end
@@ -186,6 +198,10 @@ blackCloneZ = 0
 blackCloneYaw = 0
 blackCloneInitialized = false
 
+-- Рядом с spawnWaitTimer = cfg.delayFrames:
+emergeTimer = 0
+EMERGE_DURATION = 45 -- Длительность вылезания из земли (45 кадров = 1.5 сек)
+
 function deactivate_black_mode()
     -- Если включён вечный Чёрный режим (Таинственный пресет), он не выключается
     if cfg.cloneEnabled and cfg.blackModeEnabled and cfg.perpetualBlackMode then
@@ -229,6 +245,12 @@ function reset_clone()
     ragePauseTimer = 0
     rageNextPauseCooldown = 120
     wasInSafeSpot = false
+    cloneVhsState = "none"
+    cloneVhsPlayTimer = 0
+    isCloneStopped = false
+    stoppedFramesCounter = 0
+    prevCloneX = nil
+    prevCloneZ = nil
     kickStunTimer = 0
     kickVelX = 0
     kickVelY = 0
@@ -238,6 +260,7 @@ function reset_clone()
     gpAttemptedThisAction = false
     rageKickCount = 0
     blackCloneInitialized = false
+    emergeTimer = 0
 
     if cfg.cloneEnabled and cfg.blackModeEnabled and cfg.perpetualBlackMode then
         isBlackMode = true
@@ -265,6 +288,10 @@ function apply_draft_settings()
 
     for k, v in pairs(draft) do
         cfg[k] = v
+    end
+
+    if reload_custom_playlist ~= nil then
+        reload_custom_playlist()
     end
 
     if not cfg.blackModeEnabled then

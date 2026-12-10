@@ -101,6 +101,22 @@ function sync_menu_ui()
         if menuIdx.nerfEyePush ~= nil then
             mod_menu_set_checkbox_value(menuIdx.nerfEyePush, draft.nerfEyePush)
         end
+        if menuIdx.shakeEnabled ~= nil then
+            mod_menu_set_checkbox_value(menuIdx.shakeEnabled, draft.shakeEnabled)
+        end
+        if menuIdx.shakeRadius ~= nil then
+            mod_menu_set_slider_value(menuIdx.shakeRadius, draft.shakeRadius)
+        end
+        if menuIdx.staticNoiseEnabled ~= nil then
+            mod_menu_set_checkbox_value(menuIdx.staticNoiseEnabled, draft.staticNoiseEnabled)
+        end
+        if menuIdx.staticNoiseRadius ~= nil then
+            mod_menu_set_slider_value(menuIdx.staticNoiseRadius, draft.staticNoiseRadius)
+        end
+    end
+
+    if mod_menu_set_inputbox_value ~= nil and menuIdx.playlistText ~= nil then
+        mod_menu_set_inputbox_value(menuIdx.playlistText, draft.playlistText or "")
     end
 end
 
@@ -396,6 +412,21 @@ if hook_mod_menu_checkbox ~= nil then
     hook_mod_menu_checkbox("Chase Music", draft.musicEnabled, function(_, val)
         draft.musicEnabled = val
     end)
+    reg_menu_idx("playlistText")
+    hook_mod_menu_inputbox("Playlist (comma separated)", draft.playlistText or "1.mp3", 256, function(_, val)
+        draft.playlistText = val or ""
+    end)
+    reg_menu_idx("shakeEnabled")
+    hook_mod_menu_checkbox("Proximity Camera Shake", draft.shakeEnabled, function(_, val)
+        draft.shakeEnabled = val
+        selectedPresetName = "Custom"
+    end)
+
+    reg_menu_idx("staticNoiseEnabled")
+    hook_mod_menu_checkbox("Proximity Screen Static Noise", draft.staticNoiseEnabled, function(_, val)
+        draft.staticNoiseEnabled = val
+        selectedPresetName = "Custom"
+    end)
 end
 -- 3. Ползунки
 if hook_mod_menu_slider ~= nil then
@@ -485,6 +516,17 @@ if hook_mod_menu_slider ~= nil then
     reg_menu_idx("waterSlowdown")
     hook_mod_menu_slider("Water Slowdown (%)", math.floor(draft.waterSlowdown * 100), 0, 75, function(_, val)
         draft.waterSlowdown = val / 100.0
+        selectedPresetName = "Custom"
+    end)
+    reg_menu_idx("shakeRadius")
+    hook_mod_menu_slider("Camera Shake Radius", draft.shakeRadius, 100, 2000, function(_, val)
+        draft.shakeRadius = val
+        selectedPresetName = "Custom"
+    end)
+
+    reg_menu_idx("staticNoiseRadius")
+    hook_mod_menu_slider("Static Noise Radius", draft.staticNoiseRadius, 100, 2500, function(_, val)
+        draft.staticNoiseRadius = val
         selectedPresetName = "Custom"
     end)
 end

@@ -1,4 +1,4 @@
--- 02_audio.lua: Управление музыкой погони и синхронизация плейлиста
+-- 02_audio.lua: Управление музыкой погони, автосканер папки sound/ и синхронизация плейлиста
 
 local chaseStream = nil
 local loadedTrackIndex = nil
@@ -11,10 +11,53 @@ local stuckPosFrames = 0
 local trackPlayFrames = 0
 local localTrackIndex = 1
 local localTrackVersion = 1
+local musicFadeFactor = 0.0
+
+local activePlaylist = {}
+local emptyPlaylistWarned = false
+
+function reload_custom_playlist()
+    activePlaylist = {}
+    failedTracks = {}
+    playedTracks = {}
+    loadedTrackIndex = nil
+    loadedVersion = nil
+
+    if chaseStream ~= nil then
+        audio_stream_stop(chaseStream)
+        audio_stream_destroy(chaseStream)
+        chaseStream = nil
+        isChaseMusicPlaying = false
+    end
+
+    local raw = cfg.playlistText or ""
+    for entry in string.gmatch(raw, "([^,]+)") do
+        local trimmed = entry:match("^%s*(.-)%s*$")
+        if trimmed ~= nil and trimmed ~= "" then
+            trimmed = trimmed:gsub("\\", "/")
+            -- Убираем случайный префикс playlist/, если он остался в старых сохранениях
+            trimmed = trimmed:gsub("^playlist/", "")
+            table.insert(activePlaylist, trimmed)
+        end
+    end
+
+    PLAYLIST_FILES = activePlaylist
+    playlistScanned = true
+
+    if #activePlaylist > 0 then
+        init_server_playlist()
+    end
+end
+
+local function scan_sound_folder_playlist()
+    if playlistScanned then return end
+    reload_custom_playlist()
+end
 
 local function pick_next_track(currentIdx)
-    if #PLAYLIST_FILES == 0 then return nil end
-    if #PLAYLIST_FILES == 1 then
+    scan_sound_folder_playlist()
+    if #activePlaylist == 0 then return nil end
+    if #activePlaylist == 1 then
         playedTracks = { [1] = true }
         return 1
     end
@@ -24,7 +67,7 @@ local function pick_next_track(currentIdx)
     end
 
     local unplayed = {}
-    for i = 1, #PLAYLIST_FILES do
+    for i = 1, #activePlaylist do
         if not failedTracks[i] and not playedTracks[i] then
             table.insert(unplayed, i)
         end
@@ -32,7 +75,7 @@ local function pick_next_track(currentIdx)
 
     if #unplayed == 0 then
         playedTracks = {}
-        for i = 1, #PLAYLIST_FILES do
+        for i = 1, #activePlaylist do
             if not failedTracks[i] and i ~= currentIdx then
                 table.insert(unplayed, i)
             end
@@ -69,29 +112,37 @@ local function set_active_track_info(idx, ver)
 end
 
 function advance_playlist_track()
+    scan_sound_folder_playlist()
+    if #activePlaylist == 0 then return end
     local cur, ver = get_active_track_info()
     local nextIdx = pick_next_track(cur)
-    set_active_track_info(nextIdx, ver + 1)
+    if nextIdx ~= nil then
+        set_active_track_info(nextIdx, ver + 1)
+    end
 end
 
 function init_server_playlist()
-    if #PLAYLIST_FILES == 0 then return end
+    scan_sound_folder_playlist()
+    if #activePlaylist == 0 then return end
     if network_is_server() or gGlobalSyncTable == nil or gGlobalSyncTable.chaseTrackIndex == nil then
         math.randomseed(get_time())
         local first = pick_next_track(nil)
-        set_active_track_info(first, 1)
+        if first ~= nil then
+            set_active_track_info(first, 1)
+        end
     end
 end
 
 local function ensure_chase_music_loaded()
-    if #PLAYLIST_FILES == 0 then return end
+    scan_sound_folder_playlist()
+    if #activePlaylist == 0 then return end
 
     if gGlobalSyncTable == nil or gGlobalSyncTable.chaseTrackIndex == nil then
         init_server_playlist()
     end
 
     local idx, ver = get_active_track_info()
-    if idx < 1 or idx > #PLAYLIST_FILES then idx = 1 end
+    if idx == nil or idx < 1 or idx > #activePlaylist then idx = 1 end
 
     if loadedTrackIndex ~= idx or loadedVersion ~= ver then
         if chaseStream ~= nil then
@@ -103,7 +154,7 @@ local function ensure_chase_music_loaded()
 
         if failedTracks[idx] then return end
 
-        local fileName = PLAYLIST_FILES[idx]
+        local fileName = activePlaylist[idx]
         chaseStream = audio_stream_load(fileName)
         if chaseStream ~= nil then
             audio_stream_set_looping(chaseStream, false)
@@ -129,6 +180,9 @@ function stop_chase_music()
 end
 
 function restart_current_stream()
+    musicFadeFactor = 0.0
+    audio_stream_set_volume(chaseStream, 0.0)
+    audio_stream_play(chaseStream, true, 0.0)
     if chaseStream ~= nil then
         audio_stream_stop(chaseStream)
         if audio_stream_set_position ~= nil then
@@ -150,6 +204,14 @@ function update_chase_music()
         return
     end
 
+    scan_sound_folder_playlist()
+
+    -- Если в папке sound/ вообще нет музыки — не глушим стандартную музыку уровня!
+    if #activePlaylist == 0 then
+        stop_chase_music()
+        return
+    end
+
     ensure_chase_music_loaded()
 
     local bgm = get_current_background_music()
@@ -162,7 +224,15 @@ function update_chase_music()
 
     if chaseStream == nil then return end
 
-    audio_stream_set_volume(chaseStream, cfg.musicVolume)
+    local targetFactor = (cloneObj == nil and (spawnWaitTimer or 0) > 0) and 0.15 or 1.0
+
+    if musicFadeFactor < targetFactor then
+        musicFadeFactor = math.min(targetFactor, musicFadeFactor + 0.016)
+    elseif musicFadeFactor > targetFactor then
+        musicFadeFactor = math.max(targetFactor, musicFadeFactor - 0.03)
+    end
+
+    audio_stream_set_volume(chaseStream, cfg.musicVolume * musicFadeFactor)
 
     if not isChaseMusicPlaying then
         restart_current_stream()
@@ -197,7 +267,7 @@ function update_chase_music()
 
         if finished then
             local playableCount = 0
-            for i = 1, #PLAYLIST_FILES do
+            for i = 1, #activePlaylist do
                 if not failedTracks[i] then
                     playableCount = playableCount + 1
                 end

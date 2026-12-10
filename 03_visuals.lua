@@ -3,6 +3,94 @@ local savedCapState = nil
 local savedEyeState = nil
 local savedHandState = nil
 
+local function render_proximity_effects()
+    if not cfg.cloneEnabled or not cfg.staticNoiseEnabled or cloneObj == nil then
+        return
+    end
+    if (is_game_paused ~= nil and is_game_paused()) or (emergeTimer or 0) > 0 then
+        return
+    end
+
+    local m = gMarioStates[0]
+    if m == nil then return end
+
+    local dx = cloneObj.oPosX - m.pos.x
+    local dy = cloneObj.oPosY - m.pos.y
+    local dz = cloneObj.oPosZ - m.pos.z
+    local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+
+    local maxDist = math.max(100.0, cfg.staticNoiseRadius or 900.0)
+    if dist >= maxDist then
+        return
+    end
+
+    local proximity = 1.0 - (dist / maxDist)
+    if isRage or isBlackMode then
+        proximity = math.min(1.0, proximity * 1.2)
+    end
+
+    -- Подбираем оттенок светлых частиц шума под текущий режим клона
+    local lightR, lightG, lightB = 245, 245, 245 -- Обычный режим: чёрно-белые помехи
+    if isBlackMode then
+        lightR, lightG, lightB = 135, 135, 145 -- Тёмный режим: пепельно-чёрные помехи
+    elseif isRage then
+        lightR, lightG, lightB = 255, 45, 45   -- Rage Mode: красно-чёрные помехи
+    elseif isChasing or isCloneStopped then
+        lightR, lightG, lightB = 55, 145, 255  -- Синий режим / пауза: сине-чёрные помехи
+    end
+
+    local screenW = djui_hud_get_screen_width()
+    local screenH = djui_hud_get_screen_height()
+
+    -- Глубина зоны помех от краёв экрана (центр остаётся полностью чистым)
+    local edgeDepthX = screenW * (0.04 + 0.11 * proximity)
+    local edgeDepthY = screenH * (0.04 + 0.11 * proximity)
+
+    -- Количество зернистых частиц шума растёт по мере приближения клона
+    local grainCount = math.floor(35 + 160 * proximity)
+
+    for i = 1, grainCount do
+        local side = math.random(1, 4) -- 1=верх, 2=низ, 3=лево, 4=право
+        -- Чем ближе к самому краю экрана, тем плотнее концентрируется шум (квадратичное распределение)
+        local depthFactor = (math.random() ^ 1.8)
+
+        local gw = math.random(2, 6)
+        local gh = math.random(2, 4)
+        local gx, gy
+
+        if side == 1 then
+            gx = math.random(0, math.max(1, math.floor(screenW - gw)))
+            gy = math.floor(depthFactor * edgeDepthY)
+        elseif side == 2 then
+            gx = math.random(0, math.max(1, math.floor(screenW - gw)))
+            gy = math.max(0, math.floor(screenH - gh - depthFactor * edgeDepthY))
+        elseif side == 3 then
+            gx = math.floor(depthFactor * edgeDepthX)
+            gy = math.random(0, math.max(1, math.floor(screenH - gh)))
+        else
+            gx = math.max(0, math.floor(screenW - gw - depthFactor * edgeDepthX))
+            gy = math.random(0, math.max(1, math.floor(screenH - gh)))
+        end
+
+        local alpha = math.floor(math.random(75, 185) * proximity)
+
+        -- Чередуем тёмные (чёрные) и цветные/белые зерна помех
+        if i % 2 == 0 then
+            djui_hud_set_color(8, 8, 10, alpha)
+        else
+            local shade = 0.65 + math.random() * 0.35
+            djui_hud_set_color(
+                math.floor(lightR * shade),
+                math.floor(lightG * shade),
+                math.floor(lightB * shade),
+                alpha
+            )
+        end
+
+        djui_hud_render_rect(gx, gy, gw, gh)
+    end
+end
+
 function capture_player_appearance(m, np)
     if savedModelState == nil and m ~= nil then
         savedModelState = m.marioBodyState.modelState
@@ -220,15 +308,38 @@ function apply_clone_render_style(obj)
             m.marioBodyState.eyeState = MARIO_EYES_CLOSED
             m.marioBodyState.handState = MARIO_HAND_OPEN
             m.marioBodyState.punchState = 0
-            targetColor = { r = 0, g = 0, b = 0 }
+            targetColor = {
+                r = 0,
+                g = 0,
+                b = 0
+            }
         else
             m.marioBodyState.modelState = (m.marioBodyState.modelState | MODEL_STATE_METAL)
             if isRage then
-                targetColor = { r = 255, g = 35, b = 35 }
+                targetColor = {
+                    r = 255,
+                    g = 35,
+                    b = 35
+                }
+            elseif isCloneStopped then
+                -- Тёмно-синий цвет, когда клон стоит на паузе в обычном режиме
+                targetColor = {
+                    r = 15,
+                    g = 35,
+                    b = 120
+                }
             elseif isChasing then
-                targetColor = { r = 40, g = 140, b = 255 }
+                targetColor = {
+                    r = 40,
+                    g = 140,
+                    b = 255
+                }
             else
-                targetColor = { r = 255, g = 255, b = 255 }
+                targetColor = {
+                    r = 255,
+                    g = 255,
+                    b = 255
+                }
             end
         end
 
@@ -315,6 +426,19 @@ function update_black_mode_fog()
         apply_distance_fog_to_objects()
 
         blackModeAtmosphereApplied = true
+
+        -- Внутри update_black_mode_fog() в 03_visuals.lua (внутри ветки if cfg.cloneEnabled and isBlackMode then):
+        if eyeState == "open" then
+            -- Тряска 3D-камеры при открытом глазе
+            if set_camera_shake_from_point ~= nil and gMarioStates[0] ~= nil then
+                local mPos = gMarioStates[0].pos
+                set_camera_shake_from_point(SHAKE_POS_SMALL, mPos.x, mPos.y, mPos.z)
+            elseif gLakituState ~= nil then
+                gLakituState.pos.x = gLakituState.pos.x + math.random(-6, 6)
+                gLakituState.pos.y = gLakituState.pos.y + math.random(-6, 6)
+                gLakituState.pos.z = gLakituState.pos.z + math.random(-6, 6)
+            end
+        end
     elseif blackModeAtmosphereApplied then
         if set_fog_intensity ~= nil then
             set_fog_intensity(1.0)
@@ -337,142 +461,230 @@ function update_black_mode_fog()
         blackModeAtmosphereApplied = false
     end
 
-    -- Внутри update_black_mode_fog() в 03_visuals.lua (внутри ветки if cfg.cloneEnabled and isBlackMode then):
-    if eyeState == "open" then
-        -- Тряска 3D-камеры при открытом глазе
-        if set_camera_shake_from_point ~= nil and gMarioStates[0] ~= nil then
-            local mPos = gMarioStates[0].pos
-            set_camera_shake_from_point(SHAKE_POS_SMALL, mPos.x, mPos.y, mPos.z)
-        elseif gLakituState ~= nil then
-            gLakituState.pos.x = gLakituState.pos.x + math.random(-6, 6)
-            gLakituState.pos.y = gLakituState.pos.y + math.random(-6, 6)
-            gLakituState.pos.z = gLakituState.pos.z + math.random(-6, 6)
+end
+
+local rageStopTex = nil
+local rageStopTexChecked = false
+
+local function get_rage_stop_texture()
+    if not rageStopTexChecked then
+        rageStopTexChecked = true
+        if get_texture_info ~= nil then
+            -- Файл должен лежать по пути: папка_мода/textures/rage_stop.png (размер 64x64, 128x128 или 256x256)
+            rageStopTex = get_texture_info("stop")
+        end
+    end
+    return rageStopTex
+end
+
+local function render_clone_status_overlay()
+    if not cfg.cloneEnabled or isBlackMode or cloneObj == nil then
+        return
+    end
+    if djui_hud_world_pos_to_screen_pos == nil then
+        return
+    end
+
+    local targetX = cloneObj.oPosX
+    local targetY = cloneObj.oPosY + 80.0
+    local targetZ = cloneObj.oPosZ
+
+    local camPos = gLakituState.pos
+    local dx = targetX - camPos.x
+    local dy = targetY - camPos.y
+    local dz = targetZ - camPos.z
+    local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+
+    -- Скрываем картинку и текст, если клон за стеной
+    if collision_find_surface_on_ray ~= nil and dist > 50.0 then
+        local hit = collision_find_surface_on_ray(camPos.x, camPos.y, camPos.z, dx, dy, dz)
+        if hit ~= nil and hit.surface ~= nil then
+            return
         end
     end
 
+    -- 1. В Rage Mode: если клон остановился — показываем rage_stop.png во весь рост клона
+    if isRage then
+        if isCloneStopped then
+            local tex = get_rage_stop_texture()
+            if tex ~= nil then
+                local feetScreen = {
+                    x = 0,
+                    y = 0,
+                    z = 0
+                }
+                local headScreen = {
+                    x = 0,
+                    y = 0,
+                    z = 0
+                }
+                local feetWorld = {
+                    x = cloneObj.oPosX,
+                    y = cloneObj.oPosY,
+                    z = cloneObj.oPosZ
+                }
+                local headWorld = {
+                    x = cloneObj.oPosX,
+                    y = cloneObj.oPosY + 165.0,
+                    z = cloneObj.oPosZ
+                }
+
+                if djui_hud_world_pos_to_screen_pos(feetWorld, feetScreen) and
+                    djui_hud_world_pos_to_screen_pos(headWorld, headScreen) then
+                    local charHeight = math.max(32, math.abs(feetScreen.y - headScreen.y))
+                    local aspect = tex.width / tex.height
+                    local drawH = charHeight
+                    local drawW = drawH * aspect
+                    local midX = (feetScreen.x + headScreen.x) * 0.5
+                    local midY = (feetScreen.y + headScreen.y) * 0.5
+
+                    djui_hud_set_color(255, 255, 255, 255)
+                    djui_hud_render_texture(tex, midX - drawW * 0.5, midY - drawH * 0.5, drawW / tex.width,
+                        drawH / tex.height)
+                end
+            end
+        end
+        return
+    end
+
+    -- 2. В обычном / синем режиме: крупный VHS-текст
+    local label = nil
+    local r, g, b = 255, 255, 255
+    if cloneVhsState == "pause" then
+        label = "|| PAUSE"
+        r, g, b = 90, 140, 255
+    elseif cloneVhsState == "play" then
+        label = "> PLAY"
+        r, g, b = 100, 255, 130
+    elseif cloneVhsState == "ff" then
+        label = "FF>>"
+        r, g, b = 70, 190, 255
+    end
+    if label == nil then
+        return
+    end
+
+    local screenPos = {
+        x = 0,
+        y = 0,
+        z = 0
+    }
+    if not djui_hud_world_pos_to_screen_pos({
+        x = targetX,
+        y = targetY,
+        z = targetZ
+    }, screenPos) then
+        return
+    end
+
+    local textScale = math.max(1.8, math.min(5.5, 3600.0 / math.max(dist, 300.0)))
+    djui_hud_set_font(FONT_TINY)
+    local textW = djui_hud_measure_text(label) * textScale
+    local drawX = screenPos.x - textW * 0.5
+    local drawY = screenPos.y - 12 * textScale
+
+    djui_hud_set_color(0, 0, 0, 225)
+    djui_hud_print_text(label, drawX + 3, drawY + 3, textScale)
+    djui_hud_set_color(r, g, b, 255)
+    djui_hud_print_text(label, drawX, drawY, textScale)
 end
 
--- Отрисовка HUD для Чёрного режима и механики Глаза
+local customEyeTex = nil
+local eyeTexChecked = false
+
+local function get_eye_texture()
+    if not eyeTexChecked then
+        eyeTexChecked = true
+        if get_texture_info ~= nil then
+            local ok, tex = pcall(get_texture_info, "black_eye")
+            if ok and tex ~= nil then
+                customEyeTex = tex
+            end
+        end
+    end
+    return customEyeTex
+end
+
+-- Отрисовка HUD для Чёрного режима, помех приближения и механики Глаза
 function render_black_mode_hud()
     update_black_mode_fog()
+
+    -- Рисуем VHS-надписи и картинку rage_stop в стандартном разрешении экрана (нормальный размер!)
+    djui_hud_set_resolution(RESOLUTION_DJUI)
+    render_clone_status_overlay()
+
+    -- Переключаемся на RESOLUTION_N64 для помех по краям и глаза
+    djui_hud_set_resolution(RESOLUTION_N64)
+    render_proximity_effects()
+
     if not cfg.cloneEnabled or not isBlackMode then
         return
     end
 
-    djui_hud_set_resolution(RESOLUTION_N64)
     local screenW = djui_hud_get_screen_width()
     local screenH = djui_hud_get_screen_height()
-    local cx = screenW * 0.5
-    local cy = 44
 
     local isEyeOpen = (eyeState == "open")
     local extraDark = isEyeOpen and 45 or 0
     local hudShakeX = isEyeOpen and math.random(-3, 3) or 0
     local hudShakeY = isEyeOpen and math.random(-3, 3) or 0
 
-    -- Мягкая виньетка тумана по краям экрана (сгущается и трясётся при открытом глазе)
+    -- Мягкая виньетка тумана по краям экрана
     local layers = 6
     for i = 1, layers do
         local alpha = math.floor((22 + extraDark * 0.5) - i * 2.5)
         local borderX = (screenW * 0.06) * (layers - i + 1)
         local borderY = (screenH * 0.06) * (layers - i + 1)
         djui_hud_set_color(isEyeOpen and 20 or 35, isEyeOpen and 15 or 38, isEyeOpen and 20 or 45, alpha)
-        -- Верх и низ
         djui_hud_render_rect(0, 0, screenW, math.max(0, borderY + hudShakeY))
         djui_hud_render_rect(0, screenH - borderY + hudShakeY, screenW, borderY + 6)
-        -- Лево и право
         djui_hud_render_rect(0, 0, math.max(0, borderX + hudShakeX), screenH)
         djui_hud_render_rect(screenW - borderX + hudShakeX, 0, borderX + 6, screenH)
     end
 
-    -- Общая дымка поверх картинки (темнеет при открытом глазе)
+    -- Общая дымка поверх картинки
     djui_hud_set_color(25, 22, 30, 32 + extraDark)
     djui_hud_render_rect(0, 0, screenW, screenH)
-
-    -- Пытаемся загрузить свой спрайт textures/black_eye.png или встроенную текстуру Mr. I из игры
-    local customEyeTex = nil
-    local eyeTexChecked = false
-
-    local customEyeTex = nil
-    local eyeTexChecked = false
-
-    local function get_eye_texture()
-        if not eyeTexChecked then
-            eyeTexChecked = true
-            if get_texture_info ~= nil then
-                local ok, tex = pcall(get_texture_info, "black_eye")
-                if ok and tex ~= nil then
-                    customEyeTex = tex
-                end
-            end
-        end
-        return customEyeTex
-    end
 
     local cx = screenW * (eyePosXNorm or 0.50)
     local cy = screenH * (eyePosYNorm or 0.22)
     local eyeTex = get_eye_texture()
 
     if eyeState == "hidden" then
-        -- Закрытый глаз: очень затемнённый и полупрозрачный спрайт на случайной позиции
         if eyeTex ~= nil then
             local size = 56
-            local scaleW = size / eyeTex.width
-            local scaleH = size / eyeTex.height
             djui_hud_set_color(35, 35, 42, 115)
-            djui_hud_render_texture(eyeTex, cx - size * 0.5, cy - size * 0.5, scaleW, scaleH)
+            djui_hud_render_texture(eyeTex, cx - size * 0.5, cy - size * 0.5, size / eyeTex.width, size / eyeTex.height)
         else
             djui_hud_set_color(10, 10, 10, 190)
             djui_hud_render_rect(cx - 24, cy - 3, 48, 6)
         end
-
     elseif eyeState == "warning" then
-        -- Предупреждение: глаз набирает яркость и мигает
         local blink = (math.floor(eyeTimer / 3) % 2 == 0)
         if eyeTex ~= nil then
             local size = 56
-            local scaleW = size / eyeTex.width
-            local scaleH = size / eyeTex.height
             if blink then
                 djui_hud_set_color(200, 170, 120, 210)
             else
                 djui_hud_set_color(120, 80, 70, 175)
             end
-            djui_hud_render_texture(eyeTex, cx - size * 0.5, cy - size * 0.5, scaleW, scaleH)
+            djui_hud_render_texture(eyeTex, cx - size * 0.5, cy - size * 0.5, size / eyeTex.width, size / eyeTex.height)
         else
             djui_hud_set_color(255, blink and 180 or 80, 0, 240)
             djui_hud_render_rect(cx - 24, cy - 6, 48, 12)
         end
-
-        djui_hud_set_font(FONT_TINY)
-        djui_hud_set_color(255, 200, 50, 255)
-        djui_hud_print_text("!", cx - 2, cy + 30, 1.0)
-
     elseif eyeState == "open" then
-        -- ОТКРЫТЫЙ ГЛАЗ: 100% оригинальная яркость PNG + тряска
-        local shakeX = math.random(-2, 2)
-        local shakeY = math.random(-2, 2)
-        local ex = cx + shakeX
-        local ey = cy + shakeY
-
+        local ex = cx + math.random(-2, 2)
+        local ey = cy + math.random(-2, 2)
         if eyeTex ~= nil then
             local size = 56
-            local scaleW = size / eyeTex.width
-            local scaleH = size / eyeTex.height
-            -- Полная оригинальная яркость и цвета вашей PNG без тонирования
             djui_hud_set_color(255, 255, 255, 255)
-            djui_hud_render_texture(eyeTex, ex - size * 0.5, ey - size * 0.5, scaleW, scaleH)
+            djui_hud_render_texture(eyeTex, ex - size * 0.5, ey - size * 0.5, size / eyeTex.width, size / eyeTex.height)
         else
             djui_hud_set_color(245, 245, 245, 255)
             djui_hud_render_rect(ex - 32, ey - 13, 64, 26)
             djui_hud_set_color(220, 20, 20, 255)
             djui_hud_render_rect(ex - 12, ey - 12, 24, 24)
         end
-
-        djui_hud_set_font(FONT_TINY)
-        djui_hud_set_color(255, 45, 45, 255)
-        local warnText = "DON'T MOVE!"
-        local textW = djui_hud_measure_text(warnText)
-        djui_hud_print_text(warnText, cx - textW * 0.5, ey + 30, 1.0)
     end
 end
