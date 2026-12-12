@@ -37,11 +37,45 @@ local function build_bridge_to_player(anchor, m, gfx, animInfo, yOffset, playerO
     end
 end
 
+function calculate_door_travel_frames()
+    if not cfg.cloneEnabled or isBlackMode then
+        return nil
+    end
+
+    -- 1. Сколько кадров истории (шагов) клону оставалось пройти до двери
+    local remainingSteps = #history
+    if cloneObj == nil then
+        remainingSteps = remainingSteps + (spawnWaitTimer or 0)
+    end
+
+    if remainingSteps <= 0 then
+        return 25 -- Минимальная задержка, если клон дышал прямо в спину
+    end
+
+    -- 2. Вычисляем реальную скорость клона (сколько шагов истории он съедает за 1 кадр игры)
+    local effectiveStepsPerFrame = 1.0
+
+    if isRage then
+        local effectiveRageSpeed = cfg.rageExtraSpeed + (rageKickCount * cfg.rageKickSpeedBonus)
+        effectiveStepsPerFrame = 1.0 + effectiveRageSpeed
+    elseif isChasing then
+        effectiveStepsPerFrame = 1.0 + cfg.chaseExtraSpeed
+    else
+        -- Обычный режим: учитываем базовое замедление (baseSlowdown)
+        effectiveStepsPerFrame = math.max(0.25, 1.0 - (cfg.baseSlowdown or 0))
+    end
+
+    -- 3. Делим оставшиеся шаги на скорость и ограничиваем разумными рамками (от 0.5 сек до 12 сек)
+    local travelFrames = math.floor(remainingSteps / effectiveStepsPerFrame)
+    return math.max(15, math.min(360, travelFrames))
+end
+
 local function is_non_reset_cutscene(m)
     local act = m.action
-    if act == ACT_READING_NPC_DIALOG or act == ACT_READING_SIGN or act == ACT_READING_AUTOMATIC_DIALOG or act ==
-        ACT_WAITING_FOR_DIALOG or act == ACT_PULLING_DOOR or act == ACT_PUSHING_DOOR or act == ACT_UNLOCKING_KEY_DOOR or
-        act == ACT_UNLOCKING_STAR_DOOR or act == ACT_ENTERING_STAR_DOOR or act == ACT_WARP_DOOR_SPAWN then
+    if act == ACT_READING_NPC_DIALOG or act == ACT_READING_SIGN or act == ACT_READING_AUTOMATIC_DIALOG or
+       act == ACT_WAITING_FOR_DIALOG or act == ACT_PULLING_DOOR or act == ACT_PUSHING_DOOR or
+       act == ACT_UNLOCKING_KEY_DOOR or act == ACT_UNLOCKING_STAR_DOOR or
+       act == ACT_ENTERING_STAR_DOOR or act == ACT_WARP_DOOR_SPAWN then
         return true
     end
     return false
@@ -188,9 +222,11 @@ local function try_kick_clone(m, past, gfx)
             local baseKnockSpeed = (isGroundPound and cfg.groundPoundBuff) and 68.0 or 48.0
 
             -- Учитываем серверную настройку Knockback Strength (по умолчанию в SM64 норма равна 25)
-             local serverKbMult = 1.0
+            local serverKbMult = 1.0
             if gServerSettings ~= nil then
-                local ok, kbVal = pcall(function() return gServerSettings.playerKnockbackStrength end)
+                local ok, kbVal = pcall(function()
+                    return gServerSettings.playerKnockbackStrength
+                end)
                 if ok and kbVal ~= nil then
                     local normalKb = KNOCKBACK_STRENGTH_NORMAL or 25
                     if normalKb > 0 then
@@ -458,15 +494,27 @@ function update_clone_ai(m)
         end
         return
     end
+
     m.marioObj.hookRender = 1
+
+    -- 1. СНАЧАЛА проверяем смерть игрока (чтобы ACT_SHOCKED не прерывал запуск экрана NO SIGNAL!)
+    if m.health <= 0x100 then
+        if wasShockedByCloneInLife and (deathStaticTimer or 0) <= 0 and (noSignalTimer or 0) <= 0 then
+            deathStaticTimer = 30 -- ~1 секунда нарастающих помех на весь экран
+            noSignalTimer = 120 -- ~2.5 секунды синего экрана NO SIGNAL
+            wasShockedByCloneInLife = false
+            cloneHitCount = 0
+        end
+        reset_clone()
+        return
+    end
+
+    -- 2. И только если игрок ещё жив — сбрасываем клона после удара током
     if shockedByClone or m.action == ACT_SHOCKED or m.action == ACT_WATER_SHOCKED or m.action == ACT_ELECTROCUTION then
         reset_clone()
         return
     end
-    if m.health <= 0xFF then
-        reset_clone()
-        return
-    end
+
     local inDialogOrDoor = cfg.nerfDoorsDialogs and is_non_reset_cutscene(m)
     local actionGroup = (m.action & ACT_GROUP_MASK)
     if actionGroup == ACT_GROUP_CUTSCENE and not inDialogOrDoor then
@@ -532,7 +580,8 @@ function update_clone_ai(m)
     local botOnGround = (history[1] ~= nil and history[1].onGround)
     local botInWater = (history[1] ~= nil and history[1].inWater)
     -- Паузы в Rage Mode: частые двойные остановки на сверхкоротких дистанциях
-    if isRage and cfg.ragePauses and not inSafeSpot and not inDialogOrDoor and spawnWaitTimer <= 0 and kickStunTimer <= 0 then
+    if isRage and cfg.ragePauses and not inSafeSpot and not inDialogOrDoor and spawnWaitTimer <= 0 and kickStunTimer <=
+        0 then
         if ragePauseTimer > 0 then
             ragePauseTimer = ragePauseTimer - 1
         else
@@ -735,7 +784,8 @@ function update_clone_ai(m)
             prevCloneX = cloneObj.oPosX
             prevCloneZ = cloneObj.oPosZ
 
-            local forcedPause = isEmerging or (spawnWaitTimer > 0) or (kickStunTimer > 0) or (ragePauseTimer > 0) or wasInSafeSpot
+            local forcedPause = isEmerging or (spawnWaitTimer > 0) or (kickStunTimer > 0) or (ragePauseTimer > 0) or
+                                    wasInSafeSpot
             if movedDist < 0.5 or forcedPause then
                 stoppedFramesCounter = (stoppedFramesCounter or 0) + 1
             else
@@ -826,7 +876,14 @@ function update_clone_ai(m)
             local effectiveKillRadius = cfg.killRadius + (isRage and (rageKickCount * 4) or 0)
             if dist < effectiveKillRadius then
                 shockedByClone = true
+                wasShockedByCloneInLife = true
+                cloneHitCount = (cloneHitCount or 0) + 1
                 m.hurtCounter = 32
+                -- Если у игрока было 4 деления здоровья или меньше (0x500), этот удар на 4 деления гарантированно смертельный!
+                if m.health <= 0x500 then
+                    deathStaticTimer = 30
+                    noSignalTimer = 85
+                end
                 set_mario_action(m, ACT_SHOCKED, 0)
                 play_sound(SOUND_MARIO_ATTACKED, gfx.cameraToObject)
                 reset_clone()

@@ -198,7 +198,35 @@ function restart_current_stream()
     end
 end
 
+local isMerryGoRoundPlaying = false
+
 function update_chase_music()
+    local merrySeq = SEQ_EVENT_MERRY_GO_ROUND or 0x21
+
+    -- Пока активен синий экран NO SIGNAL или вспышка смерти — играем ТОЛЬКО Merry-Go-Round
+    if (noSignalTimer or 0) > 0 or (deathStaticTimer or 0) > 0 then
+        stop_chase_music()
+
+        if not isMerryGoRoundPlaying then
+            if play_secondary_music ~= nil then
+                play_secondary_music(merrySeq, 0, 255, 0)
+            elseif set_background_music ~= nil then
+                set_background_music(0, merrySeq, 0)
+            end
+            isMerryGoRoundPlaying = true
+        end
+        return
+    elseif isMerryGoRoundPlaying then
+
+        -- Синий экран закончился -> выключаем Merry-Go-Round
+        if stop_secondary_music ~= nil then
+            stop_secondary_music(0)
+        elseif stop_background_music ~= nil then
+            stop_background_music(merrySeq)
+        end
+        isMerryGoRoundPlaying = false
+    end
+
     if not cfg.musicEnabled or not cfg.cloneEnabled then
         stop_chase_music()
         return

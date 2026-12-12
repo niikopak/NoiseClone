@@ -165,6 +165,7 @@ hasSavedPalette = false
 savedModelState = nil
 cloneAppearanceApplied = false
 spawnWaitTimer = cfg.delayFrames
+doorDelayOverride = nil -- Если не nil, reset_clone() использует это время вместо стандартного delayFrames
 shockedByClone = false
 isChasing = false
 isRage = (cfg.rageAllowed and cfg.perpetualRage)
@@ -202,6 +203,12 @@ blackCloneInitialized = false
 emergeTimer = 0
 EMERGE_DURATION = 45 -- Длительность вылезания из земли (45 кадров = 1.5 сек)
 
+shockedByClone = false
+cloneHitCount = 0           -- Сколько раз клон ударил игрока в текущей жизни (усиливает помехи)
+wasShockedByCloneInLife = false -- Запоминаем, что в этой жизни нас бил именно клон
+deathStaticTimer = 0        -- Фаза 1 смерти: весь экран перекрыт помехами (например, 28 кадров)
+noSignalTimer = 0           -- Фаза 2 смерти: синий экран NO SIGNAL (например, 65 кадров)
+
 function deactivate_black_mode()
     -- Если включён вечный Чёрный режим (Таинственный пресет), он не выключается
     if cfg.cloneEnabled and cfg.blackModeEnabled and cfg.perpetualBlackMode then
@@ -233,8 +240,21 @@ end
 
 function reset_clone()
     restore_player_appearance()
+    local m = gMarioStates[0]
+    -- Сбрасываем счётчик ударов только когда игрок уже умер и таймеры экрана смерти не активны
+    if (m == nil or m.health <= 0x100) and (deathStaticTimer or 0) <= 0 and (noSignalTimer or 0) <= 0 then
+        cloneHitCount = 0
+        wasShockedByCloneInLife = false
+    end
     history = {}
-    spawnWaitTimer = cfg.delayFrames
+    
+    if doorDelayOverride ~= nil then
+        spawnWaitTimer = math.max(15, doorDelayOverride)
+        doorDelayOverride = nil
+    else
+        spawnWaitTimer = cfg.delayFrames
+    end
+
     shockedByClone = false
     isChasing = false
     isRage = (cfg.rageAllowed and cfg.perpetualRage)

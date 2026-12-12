@@ -4,58 +4,81 @@ local savedEyeState = nil
 local savedHandState = nil
 
 local function render_proximity_effects()
-    if not cfg.cloneEnabled or not cfg.staticNoiseEnabled or cloneObj == nil then
+    if not cfg.cloneEnabled then
         return
     end
-    if (is_game_paused ~= nil and is_game_paused()) or (emergeTimer or 0) > 0 then
+    if is_game_paused ~= nil and is_game_paused() then
         return
     end
 
     local m = gMarioStates[0]
-    if m == nil then return end
-
-    local dx = cloneObj.oPosX - m.pos.x
-    local dy = cloneObj.oPosY - m.pos.y
-    local dz = cloneObj.oPosZ - m.pos.z
-    local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
-
-    local maxDist = math.max(100.0, cfg.staticNoiseRadius or 900.0)
-    if dist >= maxDist then
+    if m == nil then
         return
     end
 
-    local proximity = 1.0 - (dist / maxDist)
+    local isBeingShocked = (m.action == ACT_SHOCKED or m.action == ACT_WATER_SHOCKED or m.action == ACT_ELECTROCUTION)
+    local hits = cloneHitCount or 0
+    -- 1 удар = +0.35 к силе помех, 2 удара = +0.70, 3+ удара = 1.00
+    local hitBonus = math.min(0.85, hits * 0.35)
+
+    local distProximity = 0.0
+    if cfg.staticNoiseEnabled and cloneObj ~= nil and (emergeTimer or 0) <= 0 then
+        local dx = cloneObj.oPosX - m.pos.x
+        local dy = cloneObj.oPosY - m.pos.y
+        local dz = cloneObj.oPosZ - m.pos.z
+        local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+        local maxDist = math.max(100.0, cfg.staticNoiseRadius or 900.0)
+        if dist < maxDist then
+            distProximity = 1.0 - (dist / maxDist)
+        end
+    end
+
+    local proximity = math.min(1.0, distProximity + hitBonus + (isBeingShocked and 0.45 or 0.0))
     if isRage or isBlackMode then
-        proximity = math.min(1.0, proximity * 1.2)
+        proximity = math.min(1.0, proximity * 1.15)
+    end
+
+    if proximity <= 0.01 then
+        return
     end
 
     -- Подбираем оттенок светлых частиц шума под текущий режим клона
-    local lightR, lightG, lightB = 245, 245, 245 -- Обычный режим: чёрно-белые помехи
-    if isBlackMode then
-        lightR, lightG, lightB = 135, 135, 145 -- Тёмный режим: пепельно-чёрные помехи
+    local lightR, lightG, lightB = 245, 245, 245
+    if isBeingShocked then
+        lightR, lightG, lightB = 255, 255, 160 -- Жёлто-белые искры при ударе током
+    elseif isBlackMode then
+        lightR, lightG, lightB = 135, 135, 145
     elseif isRage then
-        lightR, lightG, lightB = 255, 45, 45   -- Rage Mode: красно-чёрные помехи
+        lightR, lightG, lightB = 255, 45, 45
     elseif isChasing or isCloneStopped then
-        lightR, lightG, lightB = 55, 145, 255  -- Синий режим / пауза: сине-чёрные помехи
+        lightR, lightG, lightB = 55, 145, 255
     end
 
     local screenW = djui_hud_get_screen_width()
     local screenH = djui_hud_get_screen_height()
 
-    -- Глубина зоны помех от краёв экрана (центр остаётся полностью чистым)
-    local edgeDepthX = screenW * (0.04 + 0.11 * proximity)
-    local edgeDepthY = screenH * (0.04 + 0.11 * proximity)
+    -- При каждом полученном ударе рамка помех становится глубже к центру экрана
+    -- При каждом полученном ударе рамка помех становится заметно глубже (до 38% от каждого края экрана)
+    local hitScale = math.min(1.0, (cloneHitCount or 0) * 0.45)
+    local edgeDepthX = screenW * (0.04 + 0.12 * proximity + 0.22 * hitScale)
+    local edgeDepthY = screenH * (0.04 + 0.12 * proximity + 0.22 * hitScale)
+    local grainCount = math.floor(40 + 240 * proximity + 220 * hitScale)
 
-    -- Количество зернистых частиц шума растёт по мере приближения клона
-    local grainCount = math.floor(35 + 160 * proximity)
+    -- Полупрозрачная тёмная виньетка по краям, усиливающаяся с каждым полученным ударом
+    if hitScale > 0 then
+        local vigAlpha = math.floor(55 * hitScale)
+        djui_hud_set_color(10, 10, 14, vigAlpha)
+        djui_hud_render_rect(0, 0, screenW, edgeDepthY * 0.65)
+        djui_hud_render_rect(0, screenH - edgeDepthY * 0.65, screenW, edgeDepthY * 0.65)
+        djui_hud_render_rect(0, 0, edgeDepthX * 0.65, screenH)
+        djui_hud_render_rect(screenW - edgeDepthX * 0.65, 0, edgeDepthX * 0.65, screenH)
+    end
 
     for i = 1, grainCount do
-        local side = math.random(1, 4) -- 1=верх, 2=низ, 3=лево, 4=право
-        -- Чем ближе к самому краю экрана, тем плотнее концентрируется шум (квадратичное распределение)
-        local depthFactor = (math.random() ^ 1.8)
-
-        local gw = math.random(2, 6)
-        local gh = math.random(2, 4)
+        local side = math.random(1, 4)
+        local depthFactor = (math.random() ^ 1.6)
+        local gw = math.random(2, 7)
+        local gh = math.random(2, 5)
         local gx, gy
 
         if side == 1 then
@@ -72,21 +95,13 @@ local function render_proximity_effects()
             gy = math.random(0, math.max(1, math.floor(screenH - gh)))
         end
 
-        local alpha = math.floor(math.random(75, 185) * proximity)
-
-        -- Чередуем тёмные (чёрные) и цветные/белые зерна помех
+        local alpha = math.floor(math.random(85, 200) * proximity)
         if i % 2 == 0 then
             djui_hud_set_color(8, 8, 10, alpha)
         else
             local shade = 0.65 + math.random() * 0.35
-            djui_hud_set_color(
-                math.floor(lightR * shade),
-                math.floor(lightG * shade),
-                math.floor(lightB * shade),
-                alpha
-            )
+            djui_hud_set_color(math.floor(lightR * shade), math.floor(lightG * shade), math.floor(lightB * shade), alpha)
         end
-
         djui_hud_render_rect(gx, gy, gw, gh)
     end
 end
@@ -605,6 +620,159 @@ local function get_eye_texture()
     return customEyeTex
 end
 
+-- Пиксельная матрица 11x11 для японской надписи 信号なし ("Нет сигнала")
+local JP_NO_SIGNAL_GLYPHS = {
+    -- 信 (Сигнал / Вера)
+    {
+        "..#..#####.",
+        ".##........",
+        "###.#######",
+        ".##........",
+        ".##..#####.",
+        ".##........",
+        ".##..#####.",
+        ".##........",
+        ".##..#####.",
+        ".##..#...#.",
+        ".##..#####."
+    },
+    -- 号 (Номер / Знак)
+    {
+        "..#######..",
+        "..#.....#..",
+        "..#######..",
+        "...........",
+        ".#########.",
+        "....#......",
+        "...######..",
+        "........#..",
+        "........#..",
+        ".....#..#..",
+        "......##..."
+    },
+    -- な (Нет / Хирагана "на")
+    {
+        "...#.......",
+        ".#####..##.",
+        "...#.....##",
+        "..#........",
+        "..#....###.",
+        ".#.....#...",
+        ".#....####.",
+        "......#..#.",
+        ".....#...#.",
+        ".....#####.",
+        "..........."
+    },
+    -- し (Хирагана "си")
+    {
+        "...##......",
+        "...##......",
+        "...##......",
+        "...##......",
+        "...##......",
+        "...##......",
+        "...##......",
+        "...##.....#",
+        "....##...#.",
+        ".....#####.",
+        "..........."
+    }
+}
+
+local function draw_japanese_no_signal(centerX, centerY, px)
+    local glyphW = 11
+    local glyphH = 11
+    local spacing = 3 -- Отступ между знаками в пикселях сетки
+    local totalCols = (#JP_NO_SIGNAL_GLYPHS * glyphW) + ((#JP_NO_SIGNAL_GLYPHS - 1) * spacing)
+
+    local startX = centerX - (totalCols * px) * 0.5
+    local startY = centerY - (glyphH * px) * 0.5
+
+    -- Сначала рисуем чёрную тень со сдвигом на 1 пиксель сетки
+    djui_hud_set_color(0, 0, 0, 220)
+    for gIdx, glyph in ipairs(JP_NO_SIGNAL_GLYPHS) do
+        local gx = startX + (gIdx - 1) * (glyphW + spacing) * px
+        for row = 1, glyphH do
+            local line = glyph[row]
+            for col = 1, glyphW do
+                if line:sub(col, col) == "#" then
+                    djui_hud_render_rect(
+                        gx + (col - 1) * px + px,
+                        startY + (row - 1) * px + px,
+                        px,
+                        px
+                    )
+                end
+            end
+        end
+    end
+
+    -- Затем рисуем сами белые иероглифы 信号なし
+    djui_hud_set_color(255, 255, 255, 255)
+    for gIdx, glyph in ipairs(JP_NO_SIGNAL_GLYPHS) do
+        local gx = startX + (gIdx - 1) * (glyphW + spacing) * px
+        for row = 1, glyphH do
+            local line = glyph[row]
+            for col = 1, glyphW do
+                if line:sub(col, col) == "#" then
+                    djui_hud_render_rect(
+                        gx + (col - 1) * px,
+                        startY + (row - 1) * px,
+                        px,
+                        px
+                    )
+                end
+            end
+        end
+    end
+end
+
+local function render_vhs_death_screen()
+    if (deathStaticTimer or 0) <= 0 and (noSignalTimer or 0) <= 0 then
+        return
+    end
+
+    djui_hud_set_resolution(RESOLUTION_DJUI)
+    local screenW = djui_hud_get_screen_width()
+    local screenH = djui_hud_get_screen_height()
+
+    -- 1. Чистый синий экран VHS с надписью NO SIGNAL без белого шума
+    if (noSignalTimer or 0) > 0 then
+        noSignalTimer = noSignalTimer - 1
+
+        djui_hud_set_color(10, 25, 175, 255)
+        djui_hud_render_rect(-10, -10, screenW + 20, screenH + 20)
+
+        -- Сканлайны старого телевизора
+        djui_hud_set_color(0, 0, 25, 55)
+        for y = 0, screenH, 6 do
+            djui_hud_render_rect(-10, y, screenW + 20, 2)
+        end
+
+        -- Японская надпись 信号なし ровно по центру экрана
+        draw_japanese_no_signal(screenW * 0.5, screenH * 0.5, 8)
+    end
+
+    -- 2. Начальная вспышка ТВ-шума перед появлением синего экрана
+    if (deathStaticTimer or 0) > 0 then
+        deathStaticTimer = deathStaticTimer - 1
+        local alpha = math.floor(255 * (deathStaticTimer / 22.0))
+        djui_hud_set_color(15, 15, 20, alpha)
+        djui_hud_render_rect(-10, -10, screenW + 20, screenH + 20)
+
+        for i = 1, 520 do
+            local nw = math.random(8, 36)
+            local nh = math.random(4, 14)
+            local nx = math.random(-10, math.max(1, math.floor(screenW + 10)))
+            local ny = math.random(-10, math.max(1, math.floor(screenH + 10)))
+            local shade = (i % 2 == 0) and 15 or 250
+            djui_hud_set_color(shade, shade, shade, alpha)
+            djui_hud_render_rect(nx, ny, nw, nh)
+        end
+    end
+end
+
 -- Отрисовка HUD для Чёрного режима, помех приближения и механики Глаза
 function render_black_mode_hud()
     update_black_mode_fog()
@@ -616,6 +784,7 @@ function render_black_mode_hud()
     -- Переключаемся на RESOLUTION_N64 для помех по краям и глаза
     djui_hud_set_resolution(RESOLUTION_N64)
     render_proximity_effects()
+    render_vhs_death_screen()
 
     if not cfg.cloneEnabled or not isBlackMode then
         return
