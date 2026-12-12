@@ -202,7 +202,7 @@ local function bhv_white_fire_loop(obj)
     obj_scale(obj, life * 1.1)
 end
 
-local id_bhvWhiteFire = hook_behavior(nil, OBJ_LIST_UNIMPORTANT, false, bhv_white_fire_init, bhv_white_fire_loop)
+id_bhvWhiteFire = hook_behavior(nil, OBJ_LIST_UNIMPORTANT, false, bhv_white_fire_init, bhv_white_fire_loop)
 
 -- Электрические дуги в Rage Mode
 local function bhv_rage_lightning_init(obj)
@@ -314,6 +314,10 @@ function apply_clone_render_style(obj)
 
     if cloneObj ~= nil and obj == cloneObj then
         capture_player_appearance(m, np)
+        
+        -- Сбрасываем визуальные эффекты кепок (прозрачность Vanish Cap) на время рендера клона
+        m.marioBodyState.capState = isBlackMode and MARIO_HAS_DEFAULT_CAP_OFF or MARIO_HAS_DEFAULT_CAP_ON
+        m.marioBodyState.modelState = MODEL_STATE_METAL
 
         local targetColor
         if isBlackMode then
@@ -360,6 +364,44 @@ function apply_clone_render_style(obj)
 
         for i = 0, PLAYER_PART_MAX - 1 do
             network_player_set_override_palette_color(np, i, targetColor)
+        end
+        cloneAppearanceApplied = true
+    elseif duoCloneObj ~= nil and obj == duoCloneObj then
+        capture_player_appearance(m, np)
+        m.marioBodyState.modelState = (m.marioBodyState.modelState | MODEL_STATE_METAL)
+
+        local duoColor
+        if cfg.duoProblemsRage then
+            duoColor = {
+                r = 255,
+                g = 35,
+                b = 35
+            }
+        elseif duoIsStopped then
+            -- Тёмно-синий цвет, когда второй клон стоит на паузе в обычном режиме
+            duoColor = {
+                r = 15,
+                g = 35,
+                b = 120
+            }
+        elseif duoIsChasing then
+            -- Ярко-синий цвет при ускорении
+            duoColor = {
+                r = 40,
+                g = 140,
+                b = 255
+            }
+        else
+            -- Стандартный белый цвет
+            duoColor = {
+                r = 255,
+                g = 255,
+                b = 255
+            }
+        end
+
+        for i = 0, PLAYER_PART_MAX - 1 do
+            network_player_set_override_palette_color(np, i, duoColor)
         end
         cloneAppearanceApplied = true
     elseif cloneAppearanceApplied or obj == m.marioObj then
@@ -621,64 +663,15 @@ local function get_eye_texture()
 end
 
 -- Пиксельная матрица 11x11 для японской надписи 信号なし ("Нет сигнала")
-local JP_NO_SIGNAL_GLYPHS = {
-    -- 信 (Сигнал / Вера)
-    {
-        "..#..#####.",
-        ".##........",
-        "###.#######",
-        ".##........",
-        ".##..#####.",
-        ".##........",
-        ".##..#####.",
-        ".##........",
-        ".##..#####.",
-        ".##..#...#.",
-        ".##..#####."
-    },
-    -- 号 (Номер / Знак)
-    {
-        "..#######..",
-        "..#.....#..",
-        "..#######..",
-        "...........",
-        ".#########.",
-        "....#......",
-        "...######..",
-        "........#..",
-        "........#..",
-        ".....#..#..",
-        "......##..."
-    },
-    -- な (Нет / Хирагана "на")
-    {
-        "...#.......",
-        ".#####..##.",
-        "...#.....##",
-        "..#........",
-        "..#....###.",
-        ".#.....#...",
-        ".#....####.",
-        "......#..#.",
-        ".....#...#.",
-        ".....#####.",
-        "..........."
-    },
-    -- し (Хирагана "си")
-    {
-        "...##......",
-        "...##......",
-        "...##......",
-        "...##......",
-        "...##......",
-        "...##......",
-        "...##......",
-        "...##.....#",
-        "....##...#.",
-        ".....#####.",
-        "..........."
-    }
-}
+local JP_NO_SIGNAL_GLYPHS = { -- 信 (Сигнал / Вера)
+{"..#..#####.", ".##........", "###.#######", ".##........", ".##..#####.", ".##........", ".##..#####.", ".##........",
+ ".##..#####.", ".##..#...#.", ".##..#####."}, -- 号 (Номер / Знак)
+{"..#######..", "..#.....#..", "..#######..", "...........", ".#########.", "....#......", "...######..", "........#..",
+ "........#..", ".....#..#..", "......##..."}, -- な (Нет / Хирагана "на")
+{"...#.......", ".#####..##.", "...#.....##", "..#........", "..#....###.", ".#.....#...", ".#....####.", "......#..#.",
+ ".....#...#.", ".....#####.", "..........."}, -- し (Хирагана "си")
+{"...##......", "...##......", "...##......", "...##......", "...##......", "...##......", "...##......", "...##.....#",
+ "....##...#.", ".....#####.", "..........."}}
 
 local function draw_japanese_no_signal(centerX, centerY, px)
     local glyphW = 11
@@ -697,12 +690,7 @@ local function draw_japanese_no_signal(centerX, centerY, px)
             local line = glyph[row]
             for col = 1, glyphW do
                 if line:sub(col, col) == "#" then
-                    djui_hud_render_rect(
-                        gx + (col - 1) * px + px,
-                        startY + (row - 1) * px + px,
-                        px,
-                        px
-                    )
+                    djui_hud_render_rect(gx + (col - 1) * px + px, startY + (row - 1) * px + px, px, px)
                 end
             end
         end
@@ -716,12 +704,7 @@ local function draw_japanese_no_signal(centerX, centerY, px)
             local line = glyph[row]
             for col = 1, glyphW do
                 if line:sub(col, col) == "#" then
-                    djui_hud_render_rect(
-                        gx + (col - 1) * px,
-                        startY + (row - 1) * px,
-                        px,
-                        px
-                    )
+                    djui_hud_render_rect(gx + (col - 1) * px, startY + (row - 1) * px, px, px)
                 end
             end
         end
@@ -785,6 +768,11 @@ function render_black_mode_hud()
     djui_hud_set_resolution(RESOLUTION_N64)
     render_proximity_effects()
     render_vhs_death_screen()
+
+    -- Если активен синий экран смерти или вспышка помех — не рисуем поверх него Глаз и виньетку!
+    if (noSignalTimer or 0) > 0 or (deathStaticTimer or 0) > 0 then
+        return
+    end
 
     if not cfg.cloneEnabled or not isBlackMode then
         return

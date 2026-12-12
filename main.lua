@@ -75,7 +75,6 @@ local function on_player_warp()
     reset_clone()
 end
 
-hook_event(HOOK_ON_SYNC_VALID, init_server_playlist)
 hook_event(HOOK_MARIO_UPDATE, update_clone_ai)
 hook_event(HOOK_ON_OBJECT_RENDER, apply_clone_render_style)
 hook_event(HOOK_ON_HUD_RENDER, render_black_mode_hud)
