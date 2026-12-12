@@ -23,6 +23,15 @@ function sync_menu_ui()
         if menuIdx.blackCloneSpeed ~= nil then
             mod_menu_set_slider_value(menuIdx.blackCloneSpeed, math.floor(draft.blackCloneSpeed + 0.5))
         end
+        if menuIdx.blackLungeSpeed ~= nil then
+            mod_menu_set_slider_value(menuIdx.blackLungeSpeed, math.floor((draft.blackLungeSpeed or 36.0) + 0.5))
+        end
+        if menuIdx.blackLungeCooldown ~= nil then
+            mod_menu_set_slider_value(menuIdx.blackLungeCooldown, draft.blackLungeCooldown or 140)
+        end
+        if menuIdx.blackLungeStunFrames ~= nil then
+            mod_menu_set_slider_value(menuIdx.blackLungeStunFrames, draft.blackLungeStunFrames or 55)
+        end
         if menuIdx.eyeWarningFrames ~= nil then
             mod_menu_set_slider_value(menuIdx.eyeWarningFrames, draft.eyeWarningFrames)
         end
@@ -56,6 +65,16 @@ function sync_menu_ui()
         if menuIdx.waterSlowdown ~= nil then
             mod_menu_set_slider_value(menuIdx.waterSlowdown, math.floor(draft.waterSlowdown * 100 + 0.5))
         end
+        if menuIdx.nerfSlowdownFactor ~= nil then
+            mod_menu_set_slider_value(menuIdx.nerfSlowdownFactor,
+                math.floor((draft.nerfSlowdownFactor or 0.72) * 100 + 0.5))
+        end
+        if menuIdx.shakeRadius ~= nil then
+            mod_menu_set_slider_value(menuIdx.shakeRadius, draft.shakeRadius)
+        end
+        if menuIdx.staticNoiseRadius ~= nil then
+            mod_menu_set_slider_value(menuIdx.staticNoiseRadius, draft.staticNoiseRadius)
+        end
     end
 
     if mod_menu_set_checkbox_value ~= nil then
@@ -71,6 +90,12 @@ function sync_menu_ui()
         if menuIdx.blackModeEnabled ~= nil then
             mod_menu_set_checkbox_value(menuIdx.blackModeEnabled, draft.blackModeEnabled)
         end
+        if menuIdx.perpetualBlackMode ~= nil then
+            mod_menu_set_checkbox_value(menuIdx.perpetualBlackMode, draft.perpetualBlackMode)
+        end
+        if menuIdx.blackLungeEnabled ~= nil then
+            mod_menu_set_checkbox_value(menuIdx.blackLungeEnabled, draft.blackLungeEnabled)
+        end
         if menuIdx.rageAllowed ~= nil then
             mod_menu_set_checkbox_value(menuIdx.rageAllowed, draft.rageAllowed)
         end
@@ -80,245 +105,206 @@ function sync_menu_ui()
         if menuIdx.ragePauses ~= nil then
             mod_menu_set_checkbox_value(menuIdx.ragePauses, draft.ragePauses)
         end
-        if menuIdx.nerfTrees ~= nil then
-            mod_menu_set_checkbox_value(menuIdx.nerfTrees, draft.nerfTrees)
-        end
         if menuIdx.nerfCannons ~= nil then
             mod_menu_set_checkbox_value(menuIdx.nerfCannons, draft.nerfCannons)
-        end
-        if menuIdx.nerfDoorsDialogs ~= nil then
-            mod_menu_set_checkbox_value(menuIdx.nerfDoorsDialogs, draft.nerfDoorsDialogs)
         end
         if menuIdx.nerfWater ~= nil then
             mod_menu_set_checkbox_value(menuIdx.nerfWater, draft.nerfWater)
         end
-        if menuIdx.musicEnabled ~= nil then
-            mod_menu_set_checkbox_value(menuIdx.musicEnabled, draft.musicEnabled)
-        end
-        if menuIdx.perpetualBlackMode ~= nil then
-            mod_menu_set_checkbox_value(menuIdx.perpetualBlackMode, draft.perpetualBlackMode)
-        end
         if menuIdx.nerfEyePush ~= nil then
             mod_menu_set_checkbox_value(menuIdx.nerfEyePush, draft.nerfEyePush)
+        end
+        if menuIdx.musicEnabled ~= nil then
+            mod_menu_set_checkbox_value(menuIdx.musicEnabled, draft.musicEnabled)
         end
         if menuIdx.shakeEnabled ~= nil then
             mod_menu_set_checkbox_value(menuIdx.shakeEnabled, draft.shakeEnabled)
         end
-        if menuIdx.shakeRadius ~= nil then
-            mod_menu_set_slider_value(menuIdx.shakeRadius, draft.shakeRadius)
-        end
         if menuIdx.staticNoiseEnabled ~= nil then
             mod_menu_set_checkbox_value(menuIdx.staticNoiseEnabled, draft.staticNoiseEnabled)
         end
-        if menuIdx.staticNoiseRadius ~= nil then
-            mod_menu_set_slider_value(menuIdx.staticNoiseRadius, draft.staticNoiseRadius)
+        if menuIdx.duoProblemsEnabled ~= nil then
+            mod_menu_set_checkbox_value(menuIdx.duoProblemsEnabled, draft.duoProblemsEnabled)
+        end
+        if menuIdx.duoProblemsRage ~= nil then
+            mod_menu_set_checkbox_value(menuIdx.duoProblemsRage, draft.duoProblemsRage)
         end
     end
-
-    if mod_menu_set_inputbox_value ~= nil and menuIdx.playlistText ~= nil then
-        mod_menu_set_inputbox_value(menuIdx.playlistText, draft.playlistText or "")
-    end
 end
 
-local function load_preset_into_draft(presetKey, label)
-    selectedPresetName = label
+-- Текстовые описания пресетов для всплывающего окна поверх меню DJUI
+PRESET_INFO = {
+    ["Easy"] = {
+        title = "EASY MODE",
+        desc = "Slow chase with strong nerfs on ledges, trees, and water.",
+        disabled = "Disabled: Rage Mode, Black Mode Lunges, Random Black Mode"
+    },
+    ["Normal"] = {
+        title = "NORMAL MODE",
+        desc = "Balanced default settings. Rage triggers over time; Black Clone lunges occasionally.",
+        disabled = "Disabled: Random Black Mode"
+    },
+    ["Hard"] = {
+        title = "HARD MODE",
+        desc = "Fast Rage buildup, shorter stuns, faster Black Mode lunges, weaker slowdown nerfs.",
+        disabled = "Disabled: Random Black Mode"
+    },
+    ["Very Hard"] = {
+        title = "VERY HARD MODE",
+        desc = "Perpetual Rage Mode + aggressive Black Mode lunges with short recovery.",
+        disabled = "Disabled: Ledge/Tree/Water Slowdowns"
+    },
+    ["Impossible"] = {
+        title = "IMPOSSIBLE MODE",
+        desc = "Perpetual Rage + Random Black Mode + relentless lunges.",
+        disabled = "Disabled: Kicks/Stuns, Rage Pauses, All Slowdown Nerfs"
+    },
+    ["Custom"] = {
+        title = "CUSTOM SETTINGS",
+        desc = "Manually configured clone parameters.",
+        disabled = "Check individual toggles in menu"
+    }
+}
+
+function load_preset_into_draft(presetKey)
+    for k, v in pairs(DEFAULT_CFG) do
+        draft[k] = v
+    end
 
     if presetKey == "easy" then
-        -- Лёгкий: большая задержка, сильные нёрфы, медленный клон, без Rage и без Black Mode
-        draft.cloneEnabled = true
-        draft.canKickClone = true
-        draft.groundPoundBuff = true
-        draft.blackModeEnabled = false
-        draft.perpetualBlackMode = false
-        draft.blackModeMinKicks = 8
-        draft.blackModeMaxKicks = 12
-        draft.blackCloneSpeed = 28.0
-        draft.eyeWarningFrames = 55
-        draft.rageKickSpeedBonus = 0.05
-        draft.kickStunFrames = 90
-        draft.kickRagePenaltyFrames = 60
+        selectedPresetName = "Easy"
+        draft.delayFrames = 85
+        draft.baseSlowdown = 0.30
+        draft.chaseExtraSpeed = 0.25
         draft.rageAllowed = false
         draft.perpetualRage = false
-        draft.ragePauses = true
-        draft.nerfTrees = true
+        draft.canKickClone = true
+        draft.kickStunFrames = 75
+        draft.blackLungeEnabled = false
         draft.nerfCannons = true
-        draft.nerfDoorsDialogs = true
         draft.nerfWater = true
         draft.nerfEyePush = true
-        draft.delayFrames = 110
-        draft.killRadius = 60
-        draft.chaseRadius = 1600
-        draft.catchupRadius = 550
-        draft.baseSlowdown = 0.25
-        draft.chaseExtraSpeed = 0.12
-        draft.rageTimeFrames = 2400
-        draft.rageExtraSpeed = 0.30
-        draft.waterSlowdown = 0.45
-    elseif presetKey == "normal" then
-        -- Нормальный: стандартный баланс, все нёрфы активны, Black Mode после 5-10 пинков
-        draft.cloneEnabled = true
-        draft.canKickClone = true
-        draft.groundPoundBuff = true
-        draft.blackModeEnabled = true
-        draft.perpetualBlackMode = false
-        draft.blackModeMinKicks = 5
-        draft.blackModeMaxKicks = 10
-        draft.blackCloneSpeed = 40.0
-        draft.eyeWarningFrames = 36
-        draft.rageKickSpeedBonus = 0.12
-        draft.kickStunFrames = 55
-        draft.kickRagePenaltyFrames = 150
-        draft.rageAllowed = true
-        draft.perpetualRage = false
-        draft.ragePauses = true
-        draft.nerfTrees = true
-        draft.nerfCannons = true
-        draft.nerfDoorsDialogs = true
-        draft.nerfWater = true
-        draft.nerfEyePush = true
-        draft.delayFrames = 60
-        draft.killRadius = 75
-        draft.chaseRadius = 1200
-        draft.catchupRadius = 450
-        draft.baseSlowdown = 0.0
-        draft.chaseExtraSpeed = 0.35
-        draft.rageTimeFrames = 1350
-        draft.rageExtraSpeed = 0.55
-        draft.waterSlowdown = 0.25
-    elseif presetKey == "hard" then
-        -- Сложный: короткая задержка, быстрый вход в Rage (15 сек), Black Mode через 3-6 пинков, часть нёрфов отключена
-        draft.cloneEnabled = true
-        draft.canKickClone = true
-        draft.groundPoundBuff = true
-        draft.blackModeEnabled = true
-        draft.perpetualBlackMode = false
-        draft.blackModeMinKicks = 3
-        draft.blackModeMaxKicks = 6
-        draft.blackCloneSpeed = 50.0
-        draft.eyeWarningFrames = 26
-        draft.rageKickSpeedBonus = 0.18
-        draft.kickStunFrames = 35
-        draft.kickRagePenaltyFrames = 240
-        draft.rageAllowed = true
-        draft.perpetualRage = false
-        draft.ragePauses = true
-        draft.nerfTrees = true
-        draft.nerfCannons = false
-        draft.nerfDoorsDialogs = true
-        draft.nerfWater = false
-        draft.nerfEyePush = true
-        draft.delayFrames = 35
-        draft.killRadius = 85
-        draft.chaseRadius = 850
-        draft.catchupRadius = 320
-        draft.baseSlowdown = 0.0
-        draft.chaseExtraSpeed = 0.55
-        draft.rageTimeFrames = 450
-        draft.rageExtraSpeed = 0.80
-        draft.waterSlowdown = 0.0
-    elseif presetKey == "impossible" then
-        -- Невозможный: вечный Rage с 1-й секунды, нельзя пинать, все нёрфы выключены, минимальная задержка
-        draft.cloneEnabled = true
-        draft.canKickClone = false
-        draft.groundPoundBuff = false
-        draft.blackModeEnabled = true
-        draft.perpetualBlackMode = false
-        draft.blackModeMinKicks = 2
-        draft.blackModeMaxKicks = 4
-        draft.blackCloneSpeed = 60.0
-        draft.eyeWarningFrames = 18
-        draft.rageKickSpeedBonus = 0.25
-        draft.kickStunFrames = 20
-        draft.kickRagePenaltyFrames = 360
-        draft.rageAllowed = true
-        draft.perpetualRage = true
-        draft.ragePauses = false
-        draft.nerfTrees = false
-        draft.nerfCannons = false
-        draft.nerfDoorsDialogs = false
-        draft.nerfWater = false
-        draft.nerfEyePush = false
-        draft.delayFrames = 20
-        draft.killRadius = 95
-        draft.chaseRadius = 650
-        draft.catchupRadius = 250
-        draft.baseSlowdown = 0.0
-        draft.chaseExtraSpeed = 0.75
-        draft.rageTimeFrames = 150
-        draft.rageExtraSpeed = 0.95
-        draft.waterSlowdown = 0.0
-    elseif presetKey == "mysterious" then
-        -- Таинственный режим: все параметры Невозможного + вечный Тёмный режим и туман с первой секунды
-        draft.cloneEnabled = true
-        draft.canKickClone = false
-        draft.groundPoundBuff = false
-        draft.blackModeEnabled = true
-        draft.perpetualBlackMode = true
-        draft.blackModeMinKicks = 2
-        draft.blackModeMaxKicks = 4
-        draft.blackCloneSpeed = 60.0
-        draft.eyeWarningFrames = 18
-        draft.rageKickSpeedBonus = 0.25
-        draft.kickStunFrames = 20
-        draft.kickRagePenaltyFrames = 360
-        draft.rageAllowed = true
-        draft.perpetualRage = true
-        draft.ragePauses = false
-        draft.nerfTrees = false
-        draft.nerfCannons = false
-        draft.nerfDoorsDialogs = false
-        draft.nerfWater = false
-        draft.nerfEyePush = false
-        draft.delayFrames = 20
-        draft.killRadius = 95
-        draft.chaseRadius = 650
-        draft.catchupRadius = 250
-        draft.baseSlowdown = 0.0
-        draft.chaseExtraSpeed = 0.75
-        draft.rageTimeFrames = 150
-        draft.rageExtraSpeed = 0.95
-        draft.waterSlowdown = 0.0
-    end
+        draft.waterSlowdown = 0.65
+        draft.nerfSlowdownFactor = 0.88
+        draft.randomBlackModeChance = 0.0
 
+    elseif presetKey == "normal" then
+        selectedPresetName = "Normal"
+        draft.blackLungeEnabled = true
+        draft.blackLungeSpeed = 34.0
+        draft.blackLungeCooldown = 150
+        draft.blackLungeStunFrames = 65
+
+    elseif presetKey == "hard" then
+        selectedPresetName = "Hard"
+        draft.delayFrames = 48
+        draft.baseSlowdown = 0.0
+        draft.chaseExtraSpeed = 0.60
+        draft.rageAllowed = true
+        draft.perpetualRage = false
+        draft.rageTimeFrames = 360
+        draft.rageExtraSpeed = 0.70
+        draft.rageKickSpeedBonus = 0.14
+        draft.ragePauseMult = 0.65
+        draft.canKickClone = true
+        draft.kickStunFrames = 28
+        draft.eyeWarningFrames = 32
+        draft.blackLungeEnabled = true
+        draft.blackCloneSpeed = 85.0
+        draft.blackLungeSpeed = 95.0
+        draft.blackLungeCooldown = 85
+        draft.blackLungeStunFrames = 35
+        draft.nerfCannons = true
+        draft.nerfWater = true
+        draft.nerfEyePush = true
+        draft.waterSlowdown = 0.25
+        draft.nerfSlowdownFactor = 0.35
+        draft.randomBlackModeChance = 0.0
+
+    elseif presetKey == "very_hard" then
+        selectedPresetName = "Very Hard"
+        draft.delayFrames = 38
+        draft.baseSlowdown = 0.0
+        draft.rageAllowed = true
+        draft.perpetualRage = true
+        draft.rageExtraSpeed = 0.85
+        draft.rageKickSpeedBonus = 0.18
+        draft.ragePauseMult = 0.40
+        draft.canKickClone = true
+        draft.kickStunFrames = 25
+        draft.blackModeMinKicks = 2
+        draft.blackModeMaxKicks = 4
+        draft.eyeWarningFrames = 26
+        draft.blackLungeEnabled = true
+        draft.blackCloneSpeed = 110.0
+        draft.blackLungeSpeed = 120.0
+        draft.blackLungeCooldown = 55
+        draft.blackLungeStunFrames = 24
+        draft.nerfCannons = true
+        draft.nerfWater = false
+        draft.nerfEyePush = true
+        draft.waterSlowdown = 0.0
+        draft.nerfSlowdownFactor = 0.0
+        draft.randomBlackModeChance = 0.0
+
+    elseif presetKey == "impossible" then
+        selectedPresetName = "Impossible"
+        draft.delayFrames = 30
+        draft.baseSlowdown = 0.0
+        draft.rageAllowed = true
+        draft.perpetualRage = true
+        draft.rageExtraSpeed = 1.05
+        draft.ragePauses = false
+        draft.ragePauseMult = 0.25
+        draft.blackModeEnabled = true
+        draft.randomBlackModeChance = 0.05
+        draft.eyeWarningFrames = 20
+        draft.blackLungeEnabled = true
+        draft.blackCloneSpeed = 130.0
+        draft.blackLungeSpeed = 150.0
+        draft.blackLungeCooldown = 35 -- Почти без передышек между наскоками (~1.1 сек)
+        draft.blackLungeStunFrames = 15 -- Очень быстрое восстановление после пинка (0.5 сек)
+        draft.canKickClone = false
+        draft.nerfCannons = true
+        draft.nerfWater = false
+        draft.nerfEyePush = false
+        draft.waterSlowdown = 0.0
+        draft.nerfSlowdownFactor = 0.0
+    end
     sync_menu_ui()
-    if djui_popup_create ~= nil then
-        djui_popup_create("Preset selected: " .. label .. " - Press [APPLY SETTINGS]", 2)
+    local info = PRESET_INFO[selectedPresetName]
+    if info ~= nil and djui_popup_create ~= nil then
+        djui_popup_create(string.format("[%s] - Press [APPLY SETTINGS]\n%s\n%s", info.title, info.desc, info.disabled),
+            4)
     end
 end
-
 -- 1. Кнопки пресетов
 if hook_mod_menu_button ~= nil then
     reg_menu_idx("presetEasy")
-    hook_mod_menu_button("Preset: Easy (No Rage + Nerfs)", function()
-        load_preset_into_draft("easy", "Easy")
+    hook_mod_menu_button("Preset: Easy", function()
+        load_preset_into_draft("easy")
     end)
-
     reg_menu_idx("presetNormal")
-    hook_mod_menu_button("Preset: Normal (Default)", function()
-        load_preset_into_draft("normal", "Normal")
+    hook_mod_menu_button("Preset: Normal", function()
+        load_preset_into_draft("normal")
     end)
-
     reg_menu_idx("presetHard")
-    hook_mod_menu_button("Preset: Hard (Fast Rage)", function()
-        load_preset_into_draft("hard", "Hard")
+    hook_mod_menu_button("Preset: Hard", function()
+        load_preset_into_draft("hard")
     end)
-
+    reg_menu_idx("presetVeryHard")
+    hook_mod_menu_button("Preset: Very Hard", function()
+        load_preset_into_draft("very_hard")
+    end)
     reg_menu_idx("presetImpossible")
-    hook_mod_menu_button("Preset: Impossible (Always Rage, No Nerfs)", function()
-        load_preset_into_draft("impossible", "Impossible")
+    hook_mod_menu_button("Preset: Impossible", function()
+        load_preset_into_draft("impossible")
     end)
-
-    reg_menu_idx("presetMysterious")
-    hook_mod_menu_button("Preset: Mysterious (Impossible + Perpetual Black)", function()
-        load_preset_into_draft("mysterious", "Mysterious")
-    end)
-
     reg_menu_idx("applyTop")
     hook_mod_menu_button(">>> APPLY SETTINGS <<<", function()
         apply_draft_settings()
     end)
 end
-
 -- 2. Чекбоксы
 if hook_mod_menu_checkbox ~= nil then
     reg_menu_idx("cloneEnabled")
@@ -326,13 +312,11 @@ if hook_mod_menu_checkbox ~= nil then
         draft.cloneEnabled = val
         selectedPresetName = "Custom"
     end)
-
     reg_menu_idx("canKickClone")
     hook_mod_menu_checkbox("Allow Kicking Clone", draft.canKickClone, function(_, val)
         draft.canKickClone = val
         selectedPresetName = "Custom"
     end)
-
     reg_menu_idx("rageAllowed")
     hook_mod_menu_checkbox("Allow Rage Mode", draft.rageAllowed, function(_, val)
         draft.rageAllowed = val
@@ -355,7 +339,6 @@ if hook_mod_menu_checkbox ~= nil then
             end
         end
     end)
-
     reg_menu_idx("blackModeEnabled")
     hook_mod_menu_checkbox("Allow Black Mode (Rage Kicks + Eye)", draft.blackModeEnabled, function(_, val)
         draft.blackModeEnabled = val
@@ -372,7 +355,22 @@ if hook_mod_menu_checkbox ~= nil then
             end
         end
     end)
+    reg_menu_idx("blackLungeEnabled")
+    hook_mod_menu_checkbox("Black Mode: Lunge Attacks (Closed Eye)", draft.blackLungeEnabled, function(_, val)
+        draft.blackLungeEnabled = val
+        selectedPresetName = "Custom"
+    end)
+    reg_menu_idx("duoProblemsEnabled")
+    hook_mod_menu_checkbox("Black Mode: Duo Problems (2nd Clone)", draft.duoProblemsEnabled, function(_, val)
+        draft.duoProblemsEnabled = val
+        selectedPresetName = "Custom"
+    end)
 
+    reg_menu_idx("duoProblemsRage")
+    hook_mod_menu_checkbox("Duo Problems: 2nd Clone in Rage Mode", draft.duoProblemsRage, function(_, val)
+        draft.duoProblemsRage = val
+        selectedPresetName = "Custom"
+    end)
     reg_menu_idx("groundPoundBuff")
     hook_mod_menu_checkbox("Ground Pound Buff (Rising Miss Chance)", draft.groundPoundBuff, function(_, val)
         draft.groundPoundBuff = val
@@ -383,19 +381,9 @@ if hook_mod_menu_checkbox ~= nil then
         draft.ragePauses = val
         selectedPresetName = "Custom"
     end)
-    reg_menu_idx("nerfTrees")
-    hook_mod_menu_checkbox("Nerf: Wait at Trees & Poles", draft.nerfTrees, function(_, val)
-        draft.nerfTrees = val
-        selectedPresetName = "Custom"
-    end)
     reg_menu_idx("nerfCannons")
-    hook_mod_menu_checkbox("Nerf: Wait at Cannons", draft.nerfCannons, function(_, val)
+    hook_mod_menu_checkbox("Nerf: No Damage in Cannons", draft.nerfCannons, function(_, val)
         draft.nerfCannons = val
-        selectedPresetName = "Custom"
-    end)
-    reg_menu_idx("nerfDoorsDialogs")
-    hook_mod_menu_checkbox("Nerf: Pause at Doors & Dialogs", draft.nerfDoorsDialogs, function(_, val)
-        draft.nerfDoorsDialogs = val
         selectedPresetName = "Custom"
     end)
     reg_menu_idx("nerfWater")
@@ -409,19 +397,14 @@ if hook_mod_menu_checkbox ~= nil then
         selectedPresetName = "Custom"
     end)
     reg_menu_idx("musicEnabled")
-    hook_mod_menu_checkbox("Chase Music", draft.musicEnabled, function(_, val)
+    hook_mod_menu_checkbox("Stage Chase Music (normal/rage/black)", draft.musicEnabled, function(_, val)
         draft.musicEnabled = val
-    end)
-    reg_menu_idx("playlistText")
-    hook_mod_menu_inputbox("Playlist (comma separated)", draft.playlistText or "1.mp3", 256, function(_, val)
-        draft.playlistText = val or ""
     end)
     reg_menu_idx("shakeEnabled")
     hook_mod_menu_checkbox("Proximity Camera Shake", draft.shakeEnabled, function(_, val)
         draft.shakeEnabled = val
         selectedPresetName = "Custom"
     end)
-
     reg_menu_idx("staticNoiseEnabled")
     hook_mod_menu_checkbox("Proximity Screen Static Noise", draft.staticNoiseEnabled, function(_, val)
         draft.staticNoiseEnabled = val
@@ -457,10 +440,27 @@ if hook_mod_menu_slider ~= nil then
         selectedPresetName = "Custom"
     end)
     reg_menu_idx("blackCloneSpeed")
-    hook_mod_menu_slider("Black Clone Run Speed", math.floor(draft.blackCloneSpeed), 20, 75, function(_, val)
+    hook_mod_menu_slider("Black Clone Run Speed", math.floor(draft.blackCloneSpeed), 20, 150, function(_, val)
         draft.blackCloneSpeed = val * 1.0
         selectedPresetName = "Custom"
     end)
+    reg_menu_idx("blackLungeSpeed")
+    hook_mod_menu_slider("Black Mode Lunge Speed", math.floor(draft.blackLungeSpeed or 36), 15, 150, function(_, val)
+        draft.blackLungeSpeed = val * 1.0
+        selectedPresetName = "Custom"
+    end)
+    reg_menu_idx("blackLungeCooldown")
+    hook_mod_menu_slider("Black Mode Lunge Cooldown (Frames)", draft.blackLungeCooldown or 140, 20, 300,
+        function(_, val)
+            draft.blackLungeCooldown = val
+            selectedPresetName = "Custom"
+        end)
+    reg_menu_idx("blackLungeStunFrames")
+    hook_mod_menu_slider("Black Mode Lunge Recovery (Frames)", draft.blackLungeStunFrames or 55, 10, 150,
+        function(_, val)
+            draft.blackLungeStunFrames = val
+            selectedPresetName = "Custom"
+        end)
     reg_menu_idx("eyeWarningFrames")
     hook_mod_menu_slider("Eye Warning Time (Frames, 30=1s)", draft.eyeWarningFrames, 15, 90, function(_, val)
         draft.eyeWarningFrames = val
@@ -518,12 +518,17 @@ if hook_mod_menu_slider ~= nil then
         draft.waterSlowdown = val / 100.0
         selectedPresetName = "Custom"
     end)
+    reg_menu_idx("nerfSlowdownFactor")
+    hook_mod_menu_slider("Nerfs Slowdown % (0 = Off)", math.floor((draft.nerfSlowdownFactor or 0.72) * 100), 0, 95,
+        function(_, val)
+            draft.nerfSlowdownFactor = val / 100.0
+            selectedPresetName = "Custom"
+        end)
     reg_menu_idx("shakeRadius")
     hook_mod_menu_slider("Camera Shake Radius", draft.shakeRadius, 100, 2000, function(_, val)
         draft.shakeRadius = val
         selectedPresetName = "Custom"
     end)
-
     reg_menu_idx("staticNoiseRadius")
     hook_mod_menu_slider("Static Noise Radius", draft.staticNoiseRadius, 100, 2500, function(_, val)
         draft.staticNoiseRadius = val
@@ -540,14 +545,9 @@ if hook_mod_menu_button ~= nil then
     hook_mod_menu_button("Reset Clone Position", function()
         reset_clone()
     end)
-    reg_menu_idx("skipTrack")
-    hook_mod_menu_button("Skip Music Track", function()
-        if #PLAYLIST_FILES > 1 then
-            isChaseMusicPlaying = false
-            advance_playlist_track()
-        else
-            restart_current_stream()
-        end
+    reg_menu_idx("restartMusic")
+    hook_mod_menu_button("Restart Stage Music", function()
+        restart_current_stream()
     end)
     reg_menu_idx("resetSettings")
     hook_mod_menu_button("Reset All Settings to Default", function()

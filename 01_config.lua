@@ -34,19 +34,25 @@ cfg = {
     blackModeMinKicks = 5, -- Минимум пинков в Rage Mode для запуска Чёрного режима
     blackModeMaxKicks = 10, -- Максимум пинков в Rage Mode для запуска Чёрного режима
     blackCloneSpeed = 40.0, -- Скорость бега чёрного клона при открытом глазе
+    blackLungeEnabled = true, -- Разрешить клону набрасываться при закрытом глазе
+    blackLungeSpeed = 36.0, -- Скорость полёта к игроку во время наскока
+    blackLungeCooldown = 140, -- Пауза между наскоками в кадрах (меньше = чаще нападает)
+    blackLungeStunFrames = 55, -- Пауза после того, как игрок оттолкнул клона (меньше = быстрее встаёт)
     perpetualBlackMode = false, -- Вечный Чёрный режим (Таинственный режим)
     nerfEyePush = true, -- Нёрф 5: Игнорировать внешние толчки при открытом глазе
     eyeWarningFrames = 36, -- Длительность предупреждения перед открытием глаза (30 = 1 сек)
+    randomBlackModeChance = 0.0, -- Шанс в секунду (30 кадров) спонтанного перехода в Black Mode во время Rage Mode (для Impossible)
     rageKickSpeedBonus = 0.12, -- Прибавка скорости за каждый пинок в Rage Mode (+12%)
     kickStunFrames = 55, -- Длительность оглушения клона после пинка в кадрах (30 = 1 сек)
     kickRagePenaltyFrames = 150, -- На сколько кадров сокращается таймер до Rage Mode при пинке
     rageAllowed = true, -- Разрешить режим агрессии (Rage Mode)
     perpetualRage = false, -- Вечный режим агрессии (Rage Mode с первой секунды)
     ragePauses = true, -- Короткие остановки в режиме агрессии
-    nerfTrees = true, -- Нёрф 1: Ожидание у деревьев и шестов
-    nerfCannons = true, -- Нёрф 2: Ожидание у пушек
-    nerfDoorsDialogs = true, -- Нёрф 3: Пауза при диалогах и проходе в двери
-    nerfWater = true, -- Нёрф 4: Замедление в воде
+    ragePauseMult = 1.0, -- Множитель длительности пауз в Rage Mode (меньше = короче паузы)
+    nerfCannons = true, -- Отключение урона от клона в пушке
+    nerfWater = true, -- Замедление в воде
+    waterSlowdown = 0.25, -- Сила замедления в воде (-25%)
+    nerfSlowdownFactor = 0.72, -- Единый ползунок замедления для деревьев, уступов и диалогов (0.0 = выкл)
     musicEnabled = true,
     musicVolume = 0.65,
     playlistText = "1.mp3", -- Список треков из sound/playlist/ через запятую
@@ -58,11 +64,12 @@ cfg = {
     chaseExtraSpeed = 0.35, -- Прибавка к скорости в синем режиме (+35%)
     rageTimeFrames = 1350, -- Время до Rage Mode в кадрах (45 сек * 30 FPS)
     rageExtraSpeed = 0.55, -- Прибавка к скорости в Rage Mode (+55%)
-    waterSlowdown = 0.25, -- Сила замедления в воде (-25%)
-    shakeEnabled = true,           -- Включить тряску камеры при приближении клона
-    shakeRadius = 520,             -- Радиус начала тряски камеры
-    staticNoiseEnabled = true,     -- Включить VHS-шум по краям экрана при приближении
-    staticNoiseRadius = 900,       -- Радиус начала VHS-шума по краям
+    shakeEnabled = true, -- Включить тряску камеры при приближении клона
+    shakeRadius = 520, -- Радиус начала тряски камеры
+    staticNoiseEnabled = true, -- Включить VHS-шум по краям экрана при приближении
+    staticNoiseRadius = 900, -- Радиус начала VHS-шума по краям
+    duoProblemsEnabled = false, -- Включить "Duo Problems" (второй клон в Тёмном режиме)
+    duoProblemsRage = false -- Второй клон в "Duo Problems" работает в Rage Mode (иначе в обычном)
 }
 
 -- Сохраняем эталонные настройки по умолчанию до загрузки из mod_storage
@@ -165,6 +172,7 @@ hasSavedPalette = false
 savedModelState = nil
 cloneAppearanceApplied = false
 spawnWaitTimer = cfg.delayFrames
+doorDelayOverride = nil -- Если не nil, reset_clone() использует это время вместо стандартного delayFrames
 shockedByClone = false
 isChasing = false
 isRage = (cfg.rageAllowed and cfg.perpetualRage)
@@ -197,10 +205,27 @@ blackCloneY = 0
 blackCloneZ = 0
 blackCloneYaw = 0
 blackCloneInitialized = false
+blackSpawnGraceTimer = 0 -- Стартовая пауза при переходе в Тёмный режим (чтобы игрок успел среагировать)
+blackLungeState = "idle" -- "idle" | "windup" | "lunging" | "recover"
+blackLungeTimer = 90
+blackLungeVelX = 0
+blackLungeVelY = 0
+blackLungeVelZ = 0
 
 -- Рядом с spawnWaitTimer = cfg.delayFrames:
 emergeTimer = 0
 EMERGE_DURATION = 45 -- Длительность вылезания из земли (45 кадров = 1.5 сек)
+
+shockedByClone = false
+cloneHitCount = 0 -- Сколько раз клон ударил игрока в текущей жизни (усиливает помехи)
+wasShockedByCloneInLife = false -- Запоминаем, что в этой жизни нас бил именно клон
+deathStaticTimer = 0 -- Фаза 1 смерти: весь экран перекрыт помехами (например, 28 кадров)
+noSignalTimer = 0 -- Фаза 2 смерти: синий экран NO SIGNAL (например, 65 кадров)
+
+duoCloneObj = nil
+duoHistory = {}
+duoSpeedAccum = 0
+duoSpawnWaitTimer = 0
 
 function deactivate_black_mode()
     -- Если включён вечный Чёрный режим (Таинственный пресет), он не выключается
@@ -233,8 +258,21 @@ end
 
 function reset_clone()
     restore_player_appearance()
+    local m = gMarioStates[0]
+    -- Сбрасываем счётчик ударов только когда игрок уже умер и таймеры экрана смерти не активны
+    if (m == nil or m.health <= 0x100) and (deathStaticTimer or 0) <= 0 and (noSignalTimer or 0) <= 0 then
+        cloneHitCount = 0
+        wasShockedByCloneInLife = false
+    end
     history = {}
-    spawnWaitTimer = cfg.delayFrames
+
+    if doorDelayOverride ~= nil then
+        spawnWaitTimer = math.max(15, doorDelayOverride)
+        doorDelayOverride = nil
+    else
+        spawnWaitTimer = cfg.delayFrames
+    end
+
     shockedByClone = false
     isChasing = false
     isRage = (cfg.rageAllowed and cfg.perpetualRage)
@@ -260,7 +298,14 @@ function reset_clone()
     gpAttemptedThisAction = false
     rageKickCount = 0
     blackCloneInitialized = false
+    if isBlackMode or cfg.perpetualBlackMode then
+        blackSpawnGraceTimer = 75
+    else
+        blackSpawnGraceTimer = 0
+    end
     emergeTimer = 0
+    blackLungeState = "idle"
+    blackLungeTimer = cfg.blackLungeCooldown or 140
 
     if cfg.cloneEnabled and cfg.blackModeEnabled and cfg.perpetualBlackMode then
         isBlackMode = true
@@ -279,6 +324,14 @@ function reset_clone()
         obj_mark_for_deletion(cloneObj)
         cloneObj = nil
     end
+
+    if duoCloneObj ~= nil then
+        obj_mark_for_deletion(duoCloneObj)
+        duoCloneObj = nil
+    end
+    duoHistory = {}
+    duoSpeedAccum = 0
+    duoSpawnWaitTimer = cfg.delayFrames or 60
 end
 
 function apply_draft_settings()
