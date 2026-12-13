@@ -35,6 +35,12 @@ function sync_menu_ui()
         if menuIdx.eyeWarningFrames ~= nil then
             mod_menu_set_slider_value(menuIdx.eyeWarningFrames, draft.eyeWarningFrames)
         end
+        if menuIdx.eyeOpenFrames ~= nil then
+            mod_menu_set_slider_value(menuIdx.eyeOpenFrames, math.floor((draft.eyeOpenFrames or 135) / 30 + 0.5))
+        end
+        if menuIdx.hallucinationEscalationSeconds ~= nil then
+            mod_menu_set_slider_value(menuIdx.hallucinationEscalationSeconds, draft.hallucinationEscalationSeconds or 20)
+        end
         if menuIdx.rageKickSpeedBonus ~= nil then
             mod_menu_set_slider_value(menuIdx.rageKickSpeedBonus, math.floor(draft.rageKickSpeedBonus * 100 + 0.5))
         end
@@ -75,11 +81,39 @@ function sync_menu_ui()
         if menuIdx.staticNoiseRadius ~= nil then
             mod_menu_set_slider_value(menuIdx.staticNoiseRadius, draft.staticNoiseRadius)
         end
+        if menuIdx.rainbowSpeed ~= nil then
+            mod_menu_set_slider_value(menuIdx.rainbowSpeed, math.floor((draft.rainbowSpeed or 52.0) + 0.5))
+        end
+        if menuIdx.rainbowLungeSpeed ~= nil then
+            mod_menu_set_slider_value(menuIdx.rainbowLungeSpeed, math.floor((draft.rainbowLungeSpeed or 48.0) + 0.5))
+        end
+        if menuIdx.rainbowLungeCooldown ~= nil then
+            mod_menu_set_slider_value(menuIdx.rainbowLungeCooldown, draft.rainbowLungeCooldown or 105)
+        end
+        if menuIdx.rainbowBeamCooldown ~= nil then
+            mod_menu_set_slider_value(menuIdx.rainbowBeamCooldown,
+                math.floor((draft.rainbowBeamCooldown or 120) / 30 + 0.5))
+        end
+        if menuIdx.rainbowBeamCount ~= nil then
+            mod_menu_set_slider_value(menuIdx.rainbowBeamCount, draft.rainbowBeamCount or 3)
+        end
+        if menuIdx.randomModeIntervalSec ~= nil then
+            mod_menu_set_slider_value(menuIdx.randomModeIntervalSec, draft.randomModeIntervalSec or 20)
+        end
+        if menuIdx.stopSilhouetteDurationSec ~= nil then
+            mod_menu_set_slider_value(menuIdx.stopSilhouetteDurationSec, draft.stopSilhouetteDurationSec or 12)
+        end
+        if menuIdx.cloneHeightOffset ~= nil then
+            mod_menu_set_slider_value(menuIdx.cloneHeightOffset, draft.cloneHeightOffset or 50)
+        end
     end
 
     if mod_menu_set_checkbox_value ~= nil then
         if menuIdx.cloneEnabled ~= nil then
             mod_menu_set_checkbox_value(menuIdx.cloneEnabled, draft.cloneEnabled)
+        end
+        if menuIdx.grabSilhouetteEnabled ~= nil then
+            mod_menu_set_checkbox_value(menuIdx.grabSilhouetteEnabled, draft.grabSilhouetteEnabled)
         end
         if menuIdx.canKickClone ~= nil then
             mod_menu_set_checkbox_value(menuIdx.canKickClone, draft.canKickClone)
@@ -128,6 +162,12 @@ function sync_menu_ui()
         end
         if menuIdx.duoProblemsRage ~= nil then
             mod_menu_set_checkbox_value(menuIdx.duoProblemsRage, draft.duoProblemsRage)
+        end
+        if menuIdx.rainbowModeEnabled ~= nil then
+            mod_menu_set_checkbox_value(menuIdx.rainbowModeEnabled, draft.rainbowModeEnabled)
+        end
+        if menuIdx.randomModeEnabled ~= nil then
+            mod_menu_set_checkbox_value(menuIdx.randomModeEnabled, draft.randomModeEnabled)
         end
     end
 end
@@ -312,6 +352,16 @@ if hook_mod_menu_checkbox ~= nil then
         draft.cloneEnabled = val
         selectedPresetName = "Custom"
     end)
+    reg_menu_idx("grabSilhouetteEnabled")
+    hook_mod_menu_checkbox("Grab Animation & Blue STOP Silhouette (All Players)", draft.grabSilhouetteEnabled, function(_, val)
+        draft.grabSilhouetteEnabled = val
+        selectedPresetName = "Custom"
+    end)
+    reg_menu_idx("cloneHeightOffset")
+    hook_mod_menu_slider("Model Height Offset (50=Default, 0=Feet)", draft.cloneHeightOffset or 50, 0, 100, function(_, val)
+        draft.cloneHeightOffset = val
+        selectedPresetName = "Custom"
+    end)
     reg_menu_idx("canKickClone")
     hook_mod_menu_checkbox("Allow Kicking Clone", draft.canKickClone, function(_, val)
         draft.canKickClone = val
@@ -354,6 +404,16 @@ if hook_mod_menu_checkbox ~= nil then
                 mod_menu_set_checkbox_value(menuIdx.blackModeEnabled, true)
             end
         end
+    end)
+    reg_menu_idx("rainbowModeEnabled")
+    hook_mod_menu_checkbox("Rainbow Mode (Star Power + Flight + Ground Beams)", draft.rainbowModeEnabled,
+        function(_, val)
+            draft.rainbowModeEnabled = val
+            selectedPresetName = "Custom"
+        end)
+    reg_menu_idx("randomModeEnabled")
+    hook_mod_menu_checkbox("Chaos Randomize Mode (Mutate All Settings)", draft.randomModeEnabled, function(_, val)
+        draft.randomModeEnabled = val
     end)
     reg_menu_idx("blackLungeEnabled")
     hook_mod_menu_checkbox("Black Mode: Lunge Attacks (Closed Eye)", draft.blackLungeEnabled, function(_, val)
@@ -466,6 +526,18 @@ if hook_mod_menu_slider ~= nil then
         draft.eyeWarningFrames = val
         selectedPresetName = "Custom"
     end)
+    reg_menu_idx("eyeOpenFrames")
+    hook_mod_menu_slider("Eye Open Duration (Seconds)", math.floor((draft.eyeOpenFrames or 135) / 30 + 0.5), 1, 10,
+        function(_, val)
+            draft.eyeOpenFrames = val * 30
+            selectedPresetName = "Custom"
+        end)
+    reg_menu_idx("hallucinationEscalationSeconds")
+    hook_mod_menu_slider("Black Mode: Hallucinations Every (Sec)", draft.hallucinationEscalationSeconds or 20, 5, 90,
+        function(_, val)
+            draft.hallucinationEscalationSeconds = val
+            selectedPresetName = "Custom"
+        end)
     reg_menu_idx("rageKickSpeedBonus")
     hook_mod_menu_slider("Rage Kick Speed Bonus (%)", math.floor(draft.rageKickSpeedBonus * 100), 0, 40,
         function(_, val)
@@ -532,6 +604,43 @@ if hook_mod_menu_slider ~= nil then
     reg_menu_idx("staticNoiseRadius")
     hook_mod_menu_slider("Static Noise Radius", draft.staticNoiseRadius, 100, 2500, function(_, val)
         draft.staticNoiseRadius = val
+        selectedPresetName = "Custom"
+    end)
+    reg_menu_idx("rainbowSpeed")
+    hook_mod_menu_slider("Rainbow Mode Run Speed", math.floor(draft.rainbowSpeed or 52), 20, 150, function(_, val)
+        draft.rainbowSpeed = val * 1.0
+        selectedPresetName = "Custom"
+    end)
+    reg_menu_idx("rainbowLungeSpeed")
+    hook_mod_menu_slider("Rainbow Mode Lunge Speed", math.floor(draft.rainbowLungeSpeed or 48), 15, 150,
+        function(_, val)
+            draft.rainbowLungeSpeed = val * 1.0
+            selectedPresetName = "Custom"
+        end)
+    reg_menu_idx("rainbowLungeCooldown")
+    hook_mod_menu_slider("Rainbow Mode Lunge Cooldown (Frames)", draft.rainbowLungeCooldown or 105, 20, 300,
+        function(_, val)
+            draft.rainbowLungeCooldown = val
+            selectedPresetName = "Custom"
+        end)
+    reg_menu_idx("rainbowBeamCooldown")
+    hook_mod_menu_slider("Rainbow Ground Beams Interval (Sec)",
+        math.floor((draft.rainbowBeamCooldown or 120) / 30 + 0.5), 2, 15, function(_, val)
+            draft.rainbowBeamCooldown = val * 30
+            selectedPresetName = "Custom"
+        end)
+    reg_menu_idx("rainbowBeamCount")
+    hook_mod_menu_slider("Rainbow Ground Beams Count", draft.rainbowBeamCount or 3, 1, 8, function(_, val)
+        draft.rainbowBeamCount = val
+        selectedPresetName = "Custom"
+    end)
+    reg_menu_idx("randomModeIntervalSec")
+    hook_mod_menu_slider("Chaos Randomize Interval (Seconds)", draft.randomModeIntervalSec or 20, 5, 120, function(_, val)
+        draft.randomModeIntervalSec = val
+    end)
+    reg_menu_idx("stopSilhouetteDurationSec")
+    hook_mod_menu_slider("Blue STOP Silhouette Duration (Seconds)", draft.stopSilhouetteDurationSec or 12, 3, 45, function(_, val)
+        draft.stopSilhouetteDurationSec = val
         selectedPresetName = "Custom"
     end)
 end

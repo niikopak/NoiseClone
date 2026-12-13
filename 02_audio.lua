@@ -6,19 +6,41 @@ local missingStageFiles = {}
 local musicFadeFactor = 0.0
 local isMerryGoRoundPlaying = false
 
+function play_death_screamer_sound()
+    screamerSoundCooldown = 30 -- Защита от stop_all_sounds() на 1 секунду
+    screamerRepeatTimer = 4 -- Второй резкий удар через 4 кадра
+
+    local src = gGlobalSoundSource or { x = 0, y = 0, z = 0 }
+    local sounds = {
+        SOUND_OBJ_MAD_PIANO_CHOMPING,
+        SOUND_OBJ_BOWSER_ROAR,
+        SOUND_OBJ_BOWSER_LAUGH,
+        SOUND_GENERAL_BOWSER_BOMB_EXPLOSION,
+        SOUND_OBJ_KING_BOBOMB_JUMP
+    }
+    for _, snd in ipairs(sounds) do
+        if snd ~= nil then
+            play_sound(snd, src)
+        end
+    end
+end
+
 local STAGE_FILES = {
     normal = "normal",
     rage = "rage",
-    black = "black"
+    black = "black",
+    rainbow = "rainbow"
 }
 
 local function get_current_music_stage()
-    if isBlackMode then
+    if isRainbowMode then
+        return "rainbow"
+    elseif isBlackMode then
         return "black"
     elseif isRage then
         return "rage"
     else
-        return "normal" -- Играет и в обычном, и в синем режиме без прерывания
+        return "normal"
     end
 end
 
@@ -121,6 +143,9 @@ function update_chase_music()
         end
         currentStageKey = targetStage
         chaseStream = load_stage_stream(targetStage)
+        if chaseStream == nil and targetStage == "rainbow" then
+            chaseStream = load_stage_stream("rage")
+        end
         musicFadeFactor = 0.0
     end
 
