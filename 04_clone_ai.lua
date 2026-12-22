@@ -360,7 +360,7 @@ local function trigger_clone_grab(m)
     m.vel.y = 0
     m.vel.z = 0
 
-     if cfg.grabSilhouetteEnabled then
+    if cfg.grabSilhouetteEnabled then
         local frontDist = 30.0
         grabPosX = playerX + sins(playerYaw) * frontDist
         grabPosZ = playerZ + coss(playerYaw) * frontDist
@@ -369,17 +369,8 @@ local function trigger_clone_grab(m)
         grabAnimTimer = 25
 
         if spawn_shared_stop_silhouette ~= nil then
-            spawn_shared_stop_silhouette(
-                m,
-                playerX,
-                playerY,
-                playerZ,
-                playerYaw,
-                playerPitch,
-                playerRoll,
-                lastCurAnim,
-                lastFrame
-            )
+            spawn_shared_stop_silhouette(m, playerX, playerY, playerZ, playerYaw, playerPitch, playerRoll, lastCurAnim,
+                lastFrame)
         end
     else
         reset_clone()
@@ -406,7 +397,6 @@ local function apply_clone_hit_to_player(m)
         play_death_screamer_sound()
     end
 end
-
 
 duoIsChasing = false
 local duoBaseSlowAccum = 0
@@ -775,7 +765,7 @@ local function update_black_mode_clone(m)
             if blackLungeState == "idle" then
                 if distXZ > 1.0 then
                     blackCloneYaw = atan2s(dz, dx)
-                    local creepSpeed = (cfg.blackCloneSpeed or 45.0) * 0.32
+                    local creepSpeed = (cfg.blackCloneSpeed or 45.0) * 0.32 * (isOverdriveActive and 11.0 or 1.0)
                     if distXZ > 180.0 then
                         blackCloneX = blackCloneX + (dx / distXZ) * creepSpeed
                         blackCloneZ = blackCloneZ + (dz / distXZ) * creepSpeed
@@ -807,7 +797,7 @@ local function update_black_mode_clone(m)
                 if blackLungeTimer <= 0 then
                     blackLungeState = "lunging"
                     blackLungeTimer = 42
-                    local spd = cfg.blackLungeSpeed or 36.0
+                    local spd = (cfg.blackLungeSpeed or 36.0) * (isOverdriveActive and 11.0 or 1.0)
                     local totalDist = math.max(1.0, dist3D)
                     blackLungeVelX = (dx / totalDist) * spd
                     blackLungeVelY = (dy / totalDist) * spd
@@ -946,7 +936,11 @@ local function spawn_rainbow_ground_beams(m)
             timer = 32
         })
     end
-    local src = gGlobalSoundSource or { x = 0, y = 0, z = 0 }
+    local src = gGlobalSoundSource or {
+        x = 0,
+        y = 0,
+        z = 0
+    }
     if SOUND_OBJ_BOO_BOUNCE_TOP ~= nil then
         play_sound(SOUND_OBJ_BOO_BOUNCE_TOP, src)
     end
@@ -985,7 +979,8 @@ local function update_rainbow_beams(m)
     -- Не спавним лучи и не наносим урон во время спавна, катсцен, прыжка в картину или неуязвимости
     local actionGroup = (m.action & ACT_GROUP_MASK)
     local isIntangible = (m.marioObj ~= nil and m.marioObj.oIntangibleTimer ~= 0)
-    if (rainbowSpawnGraceTimer or 0) > 0 or actionGroup == ACT_GROUP_CUTSCENE or actionGroup == ACT_GROUP_AUTOMATIC or isIntangible then
+    if (rainbowSpawnGraceTimer or 0) > 0 or actionGroup == ACT_GROUP_CUTSCENE or actionGroup == ACT_GROUP_AUTOMATIC or
+        isIntangible then
         if rainbowBeams ~= nil and #rainbowBeams > 0 then
             clear_rainbow_beams()
         end
@@ -1038,7 +1033,11 @@ local function update_rainbow_beams(m)
                 })
 
                 spawn_electric_pulse_ring(beam.x, beam.y, beam.z)
-                local src = gGlobalSoundSource or { x = 0, y = 0, z = 0 }
+                local src = gGlobalSoundSource or {
+                    x = 0,
+                    y = 0,
+                    z = 0
+                }
                 if SOUND_GENERAL_BOWSER_BOMB_EXPLOSION ~= nil then
                     play_sound(SOUND_GENERAL_BOWSER_BOMB_EXPLOSION, src)
                 end
@@ -1094,7 +1093,7 @@ local function update_rainbow_mode_clone(m)
         if blackLungeState == "idle" then
             if distXZ > 1.0 then
                 blackCloneYaw = atan2s(dz, dx)
-                local creepSpeed = (cfg.rainbowSpeed or 52.0) * 0.36
+                local creepSpeed = (cfg.rainbowSpeed or 52.0) * 0.36 * (isOverdriveActive and 11.0 or 1.0)
                 if distXZ > 140.0 then
                     blackCloneX = blackCloneX + (dx / distXZ) * creepSpeed
                     blackCloneZ = blackCloneZ + (dz / distXZ) * creepSpeed
@@ -1124,7 +1123,7 @@ local function update_rainbow_mode_clone(m)
             if blackLungeTimer <= 0 then
                 blackLungeState = "lunging"
                 blackLungeTimer = 44
-                local spd = cfg.rainbowLungeSpeed or 48.0
+                local spd = (cfg.rainbowLungeSpeed or 48.0) * (isOverdriveActive and 11.0 or 1.0)
                 local totalDist = math.max(1.0, dist3D)
                 blackLungeVelX = (dx / totalDist) * spd
                 blackLungeVelY = (dy / totalDist) * spd
@@ -1233,9 +1232,140 @@ local function update_rainbow_mode_clone(m)
     update_proximity_camera_shake(m)
 end
 
+modeCycleTimer = 0
+modeCycleIndex = 1
+MODE_CYCLE_SEQUENCE = {"normal", "blue", "rage", "black", "rainbow"}
+
+local function add_overdrive_bonus_seconds(sec)
+    if not cfg.overdriveTimerEnabled or (sec or 0) <= 0 then
+        return
+    end
+    local addFrames = math.floor(sec * 30)
+    if isOverdriveActive then
+        isOverdriveActive = false
+        overdriveTimer = addFrames
+    else
+        overdriveTimer = (overdriveTimer or 0) + addFrames
+    end
+    overdriveMaxCurrentFrames = math.max(overdriveMaxCurrentFrames or 2700, overdriveTimer, (cfg.overdriveTimerSec or 90) * 30)
+end
+
+local warpBonusCooldown = 0
+local overdriveInitialized = false
+
 function update_clone_ai(m)
     if m.playerIndex ~= 0 then
         return
+    end
+
+    if isNcMenuOpen == true then
+        return
+    end
+
+    if (warpBonusCooldown or 0) > 0 then
+        warpBonusCooldown = warpBonusCooldown - 1
+    end
+
+    -- 1. Отслеживание варпов (+40 сек к Overdrive при обычном переходе без двойного срабатывания)
+    local np = gNetworkPlayers[0]
+    if np ~= nil then
+        if not overdriveInitialized then
+            overdriveInitialized = true
+            lastWarpLevel = np.currLevelNum
+            lastWarpArea = np.currAreaIndex
+            lastWarpAct = np.currActNum
+            overdriveTimer = math.max(30, (cfg.overdriveTimerSec or 90) * 30)
+            overdriveMaxCurrentFrames = overdriveTimer
+        elseif lastWarpLevel ~= np.currLevelNum or lastWarpArea ~= np.currAreaIndex then
+            local isDeathRestart = (m.health <= 0x0FF) or shockedByClone
+            lastWarpLevel = np.currLevelNum
+            lastWarpArea = np.currAreaIndex
+            lastWarpAct = np.currActNum
+            prevTrackedCoins = m.numCoins
+
+            if isDeathRestart then
+                isOverdriveActive = false
+                overdriveTimer = math.max(30, (cfg.overdriveTimerSec or 90) * 30)
+                overdriveMaxCurrentFrames = overdriveTimer
+            elseif warpBonusCooldown <= 0 then
+                warpBonusCooldown = 45 -- Защита от повторного начисления при смене акта через пару кадров
+                add_overdrive_bonus_seconds(cfg.overdriveWarpBonusSec or 40)
+            end
+        else
+            lastWarpAct = np.currActNum
+        end
+    end
+
+    -- 2. Отслеживание подбора монет (+1 сек за монету) и Звёзд (+3 минуты)
+    if prevTrackedCoins == nil then
+        prevTrackedCoins = m.numCoins
+    elseif m.numCoins > prevTrackedCoins then
+        local gainedCoins = m.numCoins - prevTrackedCoins
+        add_overdrive_bonus_seconds(gainedCoins * (cfg.overdriveCoinBonusSec or 1))
+    end
+    prevTrackedCoins = m.numCoins
+
+    if prevTrackedStars == nil then
+        prevTrackedStars = m.numStars
+    elseif m.numStars > prevTrackedStars then
+        local gainedStars = m.numStars - prevTrackedStars
+        add_overdrive_bonus_seconds(gainedStars * (cfg.overdriveStarBonusSec or 180))
+    end
+    prevTrackedStars = m.numStars
+
+    -- 3. Откуп от Тёмного режима (Black Mode) за монеты (по умолчанию 50 монет)
+    local bribeCost = cfg.blackBribeCoins or 0
+    if cfg.cloneEnabled and isBlackMode and not cfg.perpetualBlackMode and bribeCost > 0 then
+        if m.numCoins >= bribeCost then
+            m.numCoins = m.numCoins - bribeCost
+            prevTrackedCoins = m.numCoins
+
+            isBlackMode = false
+            isRage = false
+            isChasing = false
+            rageKickCount = 0
+            blackCloneInitialized = false
+            hallucinations = {}
+            if cleanup_duo_clone ~= nil then
+                cleanup_duo_clone()
+            end
+            reset_clone()
+
+            local src = gGlobalSoundSource or { x = 0, y = 0, z = 0 }
+            if SOUND_GENERAL_COIN ~= nil then
+                play_sound(SOUND_GENERAL_COIN, src)
+            end
+            if SOUND_GENERAL2_RIGHT_ANSWER ~= nil then
+                play_sound(SOUND_GENERAL2_RIGHT_ANSWER, src)
+            end
+            if djui_popup_create ~= nil then
+                djui_popup_create(string.format("Paid %d coins to banish Black Mode!", bribeCost), 3)
+            end
+        end
+    end
+
+    -- 4. Обратный отсчёт таймера Overdrive
+    if cfg.overdriveTimerEnabled then
+        if not isOverdriveActive then
+            if overdriveTimer <= 0 then
+                overdriveTimer = math.max(30, (cfg.overdriveTimerSec or 90) * 30)
+                overdriveMaxCurrentFrames = overdriveTimer
+            end
+            if cloneObj ~= nil and (emergeTimer or 0) <= 0 then
+                overdriveTimer = overdriveTimer - 1
+                if overdriveTimer <= 0 then
+                    overdriveTimer = 0
+                    isOverdriveActive = true
+                    isRage = true
+                    if SOUND_OBJ_BOWSER_ROAR ~= nil then
+                        play_sound(SOUND_OBJ_BOWSER_ROAR, gGlobalSoundSource or { x = 0, y = 0, z = 0 })
+                    end
+                end
+            end
+        end
+    else
+        isOverdriveActive = false
+        overdriveTimer = 0
     end
 
     -- Не обновляем таймер глаза и не атакуем игрока, пока открыта пауза или меню DJUI
@@ -1275,7 +1405,11 @@ function update_clone_ai(m)
             end
 
             if randomModeTimer % tickInterval == 0 then
-                local src = gGlobalSoundSource or { x = 0, y = 0, z = 0 }
+                local src = gGlobalSoundSource or {
+                    x = 0,
+                    y = 0,
+                    z = 0
+                }
                 if SOUND_GENERAL_BIG_CLOCK ~= nil then
                     play_sound(SOUND_GENERAL_BIG_CLOCK, src)
                 end
@@ -1341,6 +1475,7 @@ function update_clone_ai(m)
             wasShockedByCloneInLife = false
             cloneHitCount = 0
         end
+        overdriveInitialized = false
         reset_clone()
         return
     end
@@ -1378,7 +1513,7 @@ function update_clone_ai(m)
         update_rainbow_mode_clone(m)
         return
     end
-    
+
     -- Если активен Чёрный режим (не сбрасывается до выхода с сервера или получения звезды)
     if isBlackMode and cfg.blackModeEnabled then
         update_black_mode_clone(m)
@@ -1508,7 +1643,7 @@ function update_clone_ai(m)
         if past ~= nil then
             past.animAccel = 0
         end
-    elseif not isRage and standing and botOnGround and not inSafeSpot and not inDialogOrDoor then
+    elseif not isRage and not isOverdriveActive and standing and botOnGround and not inSafeSpot and not inDialogOrDoor then
         canDamage = (not inDialogOrDoor) and (not inCannon)
         past = history[1]
         if past ~= nil then
@@ -1576,6 +1711,9 @@ function update_clone_ai(m)
             end
         else
             nerfSlowAccum = 0
+        end
+        if isOverdriveActive then
+            steps = math.max(11, steps * 11)
         end
         for i = 1, steps do
             if #history > 1 then

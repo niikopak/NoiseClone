@@ -81,7 +81,28 @@ cfg = {
     randomModeIntervalSec = 20, -- Интервал перемешивания настроек в секундах (5..120)
     grabSilhouetteEnabled = true, -- Хватать игрока при касании и оставлять синий силуэт STOP (видят все)
     stopSilhouetteDurationSec = 900, -- 900 секунд = 15 минут жизни синего силуэта STOP
-    cloneHeightOffset = 50 -- Смещение центра скелета по высоте (50 = стандартный скелет, 0 = корень в пятках)
+    cloneHeightOffset = 50, -- Смещение центра скелета по высоте (50 = стандартный скелет, 0 = корень в пятках)
+    cloneSkin = 0, -- 0: Classic Metal | 1: Doppelganger (No Metal) | 2: Shadow Ray (Black) | 3: Grace Eye (Trails)
+    cctvBoxEnabled = false, -- Красная рамка камеры наблюдения вокруг клона с надписью NOISE-OBJ-Никнейм
+    singleTrackMusic = false,
+    showStageTimer = false,
+    overdriveTimerEnabled = false,
+    overdriveTimerSec = 90,
+    timerDisplayUnit = 1, -- 0 = ML (1:11:111), 1 = SK (1:11), 2 = MN (1)
+    timerSkin = 0, -- 0 = Neon Bar, 1 = Analog Clock, 2 = VHS Counter, 3 = Triple Clock
+    timerScale = 1.45,
+    chaosPosX = 0.98,
+    chaosPosY = 0.26,
+    stagePosX = 0.98,
+    stagePosY = 0.40,
+    overdrivePosX = 0.98,
+    overdrivePosY = 0.54,
+    tripleClockPosX = 0.96,
+    tripleClockPosY = 0.24,
+    overdriveWarpBonusSec = 40,
+    overdriveCoinBonusSec = 1,
+    overdriveStarBonusSec = 180,
+    blackBribeCoins = 50
 }
 
 -- Сохраняем эталонные настройки по умолчанию до загрузки из mod_storage
@@ -283,11 +304,22 @@ rainbowBeams = {} -- Активные лучи из земли
 rainbowGroundTraces = {} -- Светящиеся радужные следы на земле под лучами
 randomModeTimer = (cfg.randomModeIntervalSec or 20) * 30
 
+overdriveTimer = 0
+overdriveMaxCurrentFrames = 2700
+isOverdriveActive = false
+local lastWarpLevel = nil
+local lastWarpArea = nil
+local lastWarpAct = nil
+local prevTrackedCoins = nil
+local prevTrackedStars = nil
+
 grabAnimTimer = 0 -- Таймер анимации захвата перед телепортацией клона на спавн
 grabPosX = 0
 grabPosY = 0
 grabPosZ = 0
 grabYaw = 0
+
+graceEyeTrails = {} -- Следы на земле, которые оставляет скин Grace Eye
 
 function randomize_eye_position()
     eyePosXNorm = math.random(20, 80) / 100.0
@@ -363,14 +395,14 @@ function reset_clone()
         observedMaxHealth = 0x880
     end
     history = {}
-    
+
     local appliedDelay = cfg.delayFrames or 60
     if doorDelayOverride ~= nil then
         appliedDelay = math.max(15, doorDelayOverride)
         doorDelayOverride = nil
     end
     spawnWaitTimer = appliedDelay
-
+    graceEyeTrails = {}
     shockedByClone = false
     isChasing = false
     isRage = (cfg.rageAllowed and cfg.perpetualRage)
@@ -417,7 +449,7 @@ function reset_clone()
         eyeTimer = math.random(90, 180)
         eyeGraceTimer = 0
     end
-    
+
     if cloneObj ~= nil then
         obj_mark_for_deletion(cloneObj)
         cloneObj = nil
@@ -471,6 +503,10 @@ function apply_draft_settings()
     if not isBlackMode or not cfg.duoProblemsEnabled then
         cleanup_duo_clone()
     end
+    if not isOverdriveActive then
+        overdriveTimer = math.max(30, (cfg.overdriveTimerSec or 90) * 30)
+        overdriveMaxCurrentFrames = overdriveTimer
+    end
     if cfg.cloneEnabled and cfg.rainbowModeEnabled then
         isRainbowMode = true
         isBlackMode = false
@@ -514,7 +550,7 @@ function apply_draft_settings()
     if djui_popup_create ~= nil then
         djui_popup_create("Noise Clone: Settings Saved & Applied (" .. selectedPresetName .. ")", 2)
     end
-    
+
 end
 function reset_settings_to_default()
     selectedPresetName = "Normal"
@@ -586,6 +622,9 @@ function apply_random_chaos_settings()
     cfg.shakeRadius = math.random(300, 1100)
     cfg.staticNoiseRadius = math.random(500, 1500)
 
+    cfg.cloneSkin = math.random(0, 3)
+    cfg.cctvBoxEnabled = (math.random() < 0.5)
+
     -- 5. Мгновенно переключаем текущую фазу клона без сброса его позиции
     isRainbowMode = cfg.rainbowModeEnabled
     isBlackMode = (not isRainbowMode) and cfg.perpetualBlackMode
@@ -622,7 +661,11 @@ function apply_random_chaos_settings()
     end
 
     local stageLabel = isRainbowMode and "RAINBOW" or (isBlackMode and "BLACK" or (isRage and "RAGE" or "NORMAL"))
-    local src = gGlobalSoundSource or { x = 0, y = 0, z = 0 }
+    local src = gGlobalSoundSource or {
+        x = 0,
+        y = 0,
+        z = 0
+    }
     if SOUND_GENERAL_BIG_CLOCK ~= nil then
         play_sound(SOUND_GENERAL_BIG_CLOCK, src)
     end
